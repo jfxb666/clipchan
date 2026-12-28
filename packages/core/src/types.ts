@@ -202,6 +202,8 @@ export interface Settings {
    * 命中就整条丢弃 —— 密码管理器 / 银行网页这类不该留痕的来源靠它挡住。
    */
   excludeApps: string[];
+  /** 仅主动开启后，才为新复制的 HTTP(S) 链接联网获取标题。 */
+  urlPreviewEnabled: boolean;
   /**
    * 拼接选中项时的连接符（v1.2 A3）。默认 CRLF 与旧版一致；
    * 设置页可换成逗号/空格或 ≤8 字符的自定义值，落库前过 sanitizeSettings 白名单。
@@ -223,6 +225,7 @@ export const DEFAULT_SETTINGS: Settings = {
   trashLimit: 200,
   listLayout: 'list',
   excludeApps: [],
+  urlPreviewEnabled: false,
   mergeSeparator: '\r\n',
 };
 
@@ -319,10 +322,12 @@ export interface PasteResult {
    * 失败原因。
    * - `no-target`：没有可粘贴的目标窗口（或窗口已失效）
    * - `elevated`：目标窗口以管理员权限运行，助手无法投递
-   * - `send-failed`：投递失败
-   * - `missing`：记录还在但内容没了（文件路径列表为空、原文件被删）
+   * - `send-failed`：投递失败（内容已写入剪贴板，但自动粘贴失败）
+   * - `write-failed`：写入剪贴板失败（剪贴板中不是这条新内容）
+   * - `unsupported`：当前平台/能力不支持写入该记录格式
+   * - `missing`：记录还在但内容没了（文件路径列表为空、原文件被删）或记录已不存在
    */
-  reason?: 'no-target' | 'elevated' | 'send-failed' | 'missing';
+  reason?: 'no-target' | 'elevated' | 'send-failed' | 'write-failed' | 'unsupported' | 'missing';
 }
 
 export interface Capabilities {
@@ -389,6 +394,8 @@ export interface OptimizeRequest {
   extra?: string;
   /** 渲染层生成的请求标识：流式增量按它配对，过期请求的增量直接丢弃。 */
   requestId: string;
+  /** 可选思维模式：默认 'standard' 保持旧调用兼容；'poteto' 启用土豆姐（pstack）思维改写。 */
+  thinking?: 'standard' | 'poteto';
 }
 
 /** 流式增量：同一次优化请求的中间结果（只含已可展示的成品文本）。 */

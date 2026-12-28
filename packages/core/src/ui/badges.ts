@@ -2,8 +2,7 @@ import type { Kind, KindFilter } from '../types';
 
 /**
  * 类型徽章与空状态文案（spec §6.4）。
- * 徽章只有 6 类，侧栏仍是 6 个页面：路径 / 数字都归入"文本"页，
- * 所以它们同时带一个"归属页"（filterKind）。
+ * 七类徽章，路径 / 数字都归入文本筛选，文件单独筛选。
  */
 
 /** 徽章上除了文字还要挂的小图标；没有则为 null。 */
@@ -18,11 +17,11 @@ export interface Badge {
   icon: BadgeIcon;
 }
 
-/** spec §6.4 的六类徽章，逐字对应，不要改字面量。 */
+/** 文件和路径共用同一底色与图形，用 File / T 区分。 */
 const BADGES: Record<Kind, Badge> = {
   text: {
     label: 'T',
-    className: 'bg-badge-text text-warm',
+    className: 'bg-badge-text text-ink-2',
     icon: null,
   },
   link: {
@@ -32,27 +31,27 @@ const BADGES: Record<Kind, Badge> = {
   },
   code: {
     label: '</>',
-    className: 'bg-badge-code text-accent font-mono',
+    className: 'bg-badge-code text-ink-2 font-mono',
     icon: null,
   },
   path: {
     label: 'T',
-    className: 'bg-badge-path text-warm',
+    className: 'bg-badge-path text-ink-2',
     icon: 'folder',
   },
   number: {
     label: 'T',
-    className: 'bg-badge-number text-warm',
+    className: 'bg-badge-number text-ink-2',
     icon: 'hash',
   },
   image: {
     label: 'Img',
-    className: 'bg-badge-image text-pink',
+    className: 'bg-badge-image text-ink-2',
     icon: null,
   },
   files: {
     label: 'File',
-    className: 'bg-badge-path text-warm',
+    className: 'bg-badge-path text-ink-2',
     icon: 'folder',
   },
 };
@@ -69,7 +68,7 @@ export function filterKindOf(kind: Kind): KindFilter {
 
 /**
  * 空状态文案（spec §6.3 空状态图标 + 文案）。
- * 5 个内容分组 + 收藏共 6 组，每组在"有搜索词 / 无搜索词"下各一句，
+ * 全部、收藏和 5 个内容分组，每组在"有搜索词 / 无搜索词"下各一句，
  * 全部互不相同，避免用户看到千篇一律的"空空如也"。
  */
 const EMPTY_NO_QUERY: Record<string, string> = {

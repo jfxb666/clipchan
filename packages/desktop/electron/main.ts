@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DEFAULT_SETTINGS, expandSnippet, normalizeUrl, pasteHintOf } from '@clipchan/core';
+import { DEFAULT_SETTINGS, expandSnippet, pasteHintOf } from '@clipchan/core';
 import type {
   Capabilities,
   CaptureFinishPayload,
@@ -74,8 +74,7 @@ import { createOcr, upscaleSize } from './ocr';
 import type { OcrApi } from './ocr';
 import { createQr } from './qrcode';
 import type { QrApi } from './qrcode';
-import { createUrlMeta } from './url-meta';
-import type { UrlMetaApi } from './url-meta';
+import { createUrlPreviewPrefetcher } from './url-meta';
 import type { RecordSink } from './watcher';
 import { DRAG_HINT_NO_FILE, dragHintFor, dragPayloadFor } from './dragout';
 import { buildDropFiles } from './dropfiles';
@@ -631,9 +630,8 @@ function setupServices(dataDir: string): void {
     },
     recordText: (text: string, sourceApp?: string, richHtml?: string) => {
       const result = afterRecord(recorder.recordText(text, sourceApp, richHtml));
-      // ★ 只在文本路径挂链接预览：files/image 的 content 永远不是 URL，
-      //   在那里调用只会白跑一次 normalizeUrl。同理 touched 命中的行不需要再抓。
-      if (result && !result.touched) prefetchUrlPreview(result.id);
+      // 只有剪贴板文本录制会触发预取。是否为新增链接由预取器核对。
+      if (result) prefetchUrlPreview(result);
       return result;
     },
     recordImage: (img, sig?: string | null, sourceApp?: string) =>
@@ -1129,7 +1127,9 @@ function buildHandlers(): Partial<Record<string, IpcHandler>> {
     [CH.settings.get]: () => needSettings(),
     [CH.settings.set]: (_e, patch: Partial<Settings>) => {
       const next = needDb().setSettings(patch ?? {});
+      const wasEnabled = rt.settings?.urlPreviewEnabled === true;
       rt.settings = next;
+      if (wasEnabled && !next.urlPreviewEnabled) urlPreviewPrefetcher.cancelAll();
       // 历史上限变了要立刻收敛（spec §7.5 / §9.2 的 Trim 语义）。
       if (patch && typeof patch.historyLimit === 'number') needDb().list({ limit: 1 });
       // 图片预算变了要立刻淘汰（spec §7.3）。
@@ -1577,53 +1577,19 @@ function needQr(): QrApi {
 
 // ---------------- 链接预览（v1.1.0） ----------------
 
-/**
- * 链接预览抓取器：懒创建。
- * ★ 沿用 ocr.ts 里的全局 fetch，而不是 electron 的 net 模块：
- *   net 只在 app ready 之后可用，且会走 Chromium 的会话/代理配置，
- *   把"抓个 title"和用户的浏览器代理绑在一起反而更难解释。全局 fetch 走 Node 的 undici，
- *   超时与 abort 语义也更直白（url-meta.ts 里就靠 AbortSignal 兜底）。
- */
-let urlMeta: UrlMetaApi | null = null;
-function needUrlMeta(): UrlMetaApi {
-  if (urlMeta) return urlMeta;
-  urlMeta = createUrlMeta({ fetchImpl: (u, init) => fetch(u, init) });
-  return urlMeta;
-}
+// 只注入取值函数，开关和记录均在请求前与写回前按实时状态校验。
+const urlPreviewPrefetcher = createUrlPreviewPrefetcher({
+  isEnabled: () => rt.settings?.urlPreviewEnabled === true,
+  getRow: (id) => requireDb().getRow(id),
+  getUrlPreviews: (urls) => requireDb().getUrlPreviews(urls),
+  cacheTtlMs: URL_PREVIEW_TTL_MS,
+  upsertUrlPreview: (preview) => requireDb().upsertUrlPreview(preview),
+  onPreview: () => makeBroadcaster(() => rt.win).itemsChanged(),
+  fetchImpl: (url, init) => fetch(url, init),
+});
 
-/**
- * 后台抓一次链接预览（不阻塞录制管线）。
- * ★ 整段是"发射后不管"：调用方**不 await**，任何失败只留日志。
- *   链接预览是锦上添花，绝不能让一次网络超时卡住用户刚复制的一段文字。
- * ★ 只对 !touched 的新行调用：去重命中的那条本来就有预览（或者已经有主），
- *   再抓一次纯属浪费一次对外请求。
- */
-function prefetchUrlPreview(id: string): void {
-  try {
-    const db = requireDb();
-    const url = normalizeUrl(db.getText(id));
-    // 不是链接就到此为止：绝大多数记录都是纯文本，别让它进入任何网络分支。
-    if (!url) return;
-
-    // ★ 缓存表就是干这个的：同一个链接被反复复制时不该每次都打一次对方服务器。
-    const cached = db.getUrlPreviews([url])[0];
-    if (cached && Date.now() - cached.fetchedAt < URL_PREVIEW_TTL_MS) return;
-
-    void (async () => {
-      try {
-        const preview = await needUrlMeta().fetchPreview(url);
-        if (!preview) return;
-        // 二次确认行还在：抓取期间用户可能已经把这条删了/清空回收站。
-        if (!requireDb().getRow(id)) return;
-        requireDb().upsertUrlPreview(preview);
-        makeBroadcaster(() => rt.win).itemsChanged();
-      } catch (e) {
-        logWarn('[url-preview] 抓取失败：' + (e instanceof Error ? e.message : String(e)));
-      }
-    })();
-  } catch (e) {
-    logWarn('[url-preview] 入队失败：' + (e instanceof Error ? e.message : String(e)));
-  }
+function prefetchUrlPreview(result: InsertResult): void {
+  void urlPreviewPrefetcher.prefetch(result);
 }
 
 /**
@@ -2127,6 +2093,7 @@ app.on('will-quit', () => {
   if (app.isReady()) unregisterHotkeys();
   // 收口：停轮询 → 关幽灵定时器 → 发 QUIT 让助手进程自己退出（2 秒后强杀兜底）。
   watcher?.stop();
+  urlPreviewPrefetcher.cancelAll();
   ghostSvc?.dispose();
   // 摘掉 electron-updater 的事件监听：不留悬挂引用，也让下一次 quit 不重复处理。
   updater?.dispose();

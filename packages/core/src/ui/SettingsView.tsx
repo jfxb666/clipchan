@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Download, FolderOpen, Ghost, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Download, FolderOpen, Ghost, Search, Upload, X } from 'lucide-react';
 import type {
   AiError,
   AiProvider,
@@ -18,6 +18,7 @@ import type {
 } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import { cn, formatClock, formatRemaining } from './util';
+import { SETTINGS_SECTIONS, URL_PREVIEW_LABEL, matchSettingsGroups, type SettingsSection } from './searchHints';
 import { autoStartClick, autoStartSettle, initialAutoStartToggle } from './autoStartToggle';
 import { HotkeyRecorder } from './HotkeyRecorder';
 import { AiProviderForm } from './AiProviderFormCard';
@@ -39,7 +40,7 @@ import {
 } from './excludeApps';
 
 /**
- * 设置页（spec §6.7）：快捷键 / 外观 / 历史 / 小组件 / 数据 五个分区。
+ * 设置页（spec §6.7）：顶部索引只定位，正文保持原来的顺序与表单状态。
  * 所有改动直接写回 store（store 负责落库与乐观回滚），这里只管交互与文案。
  */
 
@@ -72,7 +73,7 @@ export const MERGE_SEPARATOR_PRESETS: readonly string[] = ['\r\n', ', ', ' '];
 export const GHOST_MAX_MINUTES = 720;
 export const GHOST_PRESETS = [5, 10, 30, 60] as const;
 /** 底部展示的版本号。 */
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.3.0';
 
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'auto', label: '跟随系统' },
@@ -80,10 +81,128 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: '深色' },
 ];
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+const INDEX_BUTTON =
+  'min-h-[32px] shrink-0 rounded-button border px-tight text-[12px] transition-colors';
+
+function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; children: ReactNode }) {
+  const [query, setQuery] = useState('');
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const groups = matchSettingsGroups(query);
+  const searching = query.trim() !== '';
+  const sections = searching
+    ? groups.flatMap((group) => group.sections)
+    : groups.find((group) => group.title === selectedGroup)?.sections ?? [];
+
+  function changeQuery(value: string) {
+    cancelClear();
+    setQuery(value);
+    setSelectedGroup(null);
+  }
+
+  function clearSearch() {
+    changeQuery('');
+    search.current?.focus();
+  }
+
+  function jumpTo(id: string) {
+    cancelClear();
+    const heading = document.getElementById(id);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start', inline: 'nearest' });
+  }
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (event.key === 'Escape' && query !== '') {
+          event.preventDefault();
+          event.stopPropagation();
+          clearSearch();
+        } else if (event.key === 'Enter' && event.target === search.current && sections[0]) {
+          event.preventDefault();
+          event.stopPropagation();
+          jumpTo(sections[0].id);
+        }
+      }}
+    >
+      {/* 索引独立于正文滚动区，跳转时不遮挡标题，搜索也不会卸载编辑中的表单。 */}
+      <nav aria-label="设置索引" className="shrink-0 border-b border-line bg-surface px-base pb-micro pt-tight">
+        <div className="flex items-center gap-tight px-micro pb-micro">
+          <label className="flex min-h-[32px] min-w-0 flex-1 items-center gap-tight rounded-input border border-line bg-surface-2 px-tight focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
+            <Search size={14} aria-hidden className="shrink-0 text-ink-2" />
+            <input
+              ref={search}
+              value={query}
+              aria-label="搜索设置"
+              placeholder="搜索设置"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => changeQuery(event.target.value)}
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+            />
+          </label>
+          <span role="status" className="shrink-0 text-[12px] text-ink-2">
+            {searching ? (sections.length ? '匹配 ' + sections.length + ' 个区块' : '未找到设置') : null}
+          </span>
+          {query !== '' ? (
+            <button type="button" className={cn(INDEX_BUTTON, 'border-line text-ink-2 hover:bg-surface-2')} onClick={clearSearch}>
+              清除搜索
+            </button>
+          ) : null}
+        </div>
+        {!searching ? (
+          <div className="cc-scroll flex gap-micro overflow-x-auto p-micro">
+            {groups.map((group) => (
+              <button
+                key={group.title}
+                type="button"
+                aria-pressed={selectedGroup === group.title}
+                className={cn(
+                  INDEX_BUTTON,
+                  selectedGroup === group.title
+                    ? 'border-primary bg-primary-soft font-semibold text-ink'
+                    : 'border-transparent text-ink-2 hover:bg-surface-2',
+                )}
+                onClick={() => {
+                  cancelClear();
+                  setSelectedGroup(selectedGroup === group.title ? null : group.title);
+                }}
+              >
+                {group.title}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {sections.length > 0 ? (
+          <div className="cc-scroll flex gap-tight overflow-x-auto p-micro">
+            {sections.map((section) => (
+              <button
+                type="button"
+                key={section.id}
+                aria-controls={section.id}
+                className={cn(INDEX_BUTTON, 'border-line bg-surface-2 text-ink hover:border-primary')}
+                onClick={() => jumpTo(section.id)}
+              >
+                {section.title}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </nav>
+      <div className="cc-scroll min-h-0 flex-1 overflow-y-auto pb-base">{children}</div>
+    </div>
+  );
+}
+
+function Section({ section, children }: { section: SettingsSection; children: ReactNode }) {
   return (
     <section className="border-b border-line px-comfortable py-base last:border-b-0">
-      <h3 className="mb-snug text-[12px] font-semibold text-ink">{title}</h3>
+      <h3 id={section.id} tabIndex={-1} className="mb-snug scroll-mt-base rounded-[4px] text-[13px] font-semibold text-ink">
+        {section.title}
+      </h3>
       <div className="flex flex-col gap-snug">{children}</div>
     </section>
   );
@@ -116,9 +235,10 @@ function Segmented<T extends string | number>({
         <button
           key={String(option.value)}
           type="button"
+          aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
           className={cn(
-            'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
+            'min-h-[24px] rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
             option.value === value
               ? 'bg-surface text-ink shadow-card'
               : 'text-ink-2 hover:text-ink',
@@ -131,28 +251,73 @@ function Segmented<T extends string | number>({
   );
 }
 
-function Toggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+function Toggle({ label, on, onChange, saving = false }: {
+  label: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  saving?: boolean;
+}) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={on}
+      aria-busy={saving}
+      disabled={saving}
       onClick={() => onChange(!on)}
-      // ★ 状态补齐（P2）：悬停/按压沿用主按钮的 opacity 语言（hover:opacity-90 同款），
-      //   transition-colors → transition 才能把透明度也过渡进去；键盘焦点环走
-      //   tokens.css 的全局 :focus-visible（rounded-full 上 outline 会自动跟圆角）。
-      className={cn(
-        'relative h-[20px] w-[36px] shrink-0 rounded-full transition active:opacity-80',
-        on ? 'bg-primary hover:opacity-90' : 'bg-line-strong hover:opacity-80',
-      )}
+      className="flex h-[32px] w-[44px] shrink-0 items-center justify-center rounded-full transition hover:bg-surface-2 active:opacity-80 disabled:cursor-wait"
     >
-      <span
-        className={cn(
-          'absolute top-[2px] h-4 w-4 rounded-full bg-on-primary transition-all',
-          on ? 'left-[18px]' : 'left-[2px]',
-        )}
-      />
+      <span className={cn('relative h-[20px] w-[36px] rounded-full transition-colors', on ? 'bg-primary' : 'bg-line-strong')}>
+        <span
+          className={cn(
+            'absolute top-[2px] h-4 w-4 rounded-full bg-on-primary transition-all',
+            on ? 'left-[18px]' : 'left-[2px]',
+          )}
+        />
+      </span>
     </button>
+  );
+}
+
+type UpdateSettings = (patch: Partial<Settings>) => void | Promise<void>;
+
+function UrlPreviewSetting({ enabled, onUpdate }: { enabled: boolean; onUpdate: UpdateSettings }) {
+  const saving = useRef(false);
+  const [savingFrom, setSavingFrom] = useState<boolean | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  async function save(next: boolean) {
+    if (saving.current) return;
+    saving.current = true;
+    setSavingFrom(enabled);
+    setFailed(false);
+    try {
+      await onUpdate({ urlPreviewEnabled: next });
+    } catch {
+      setFailed(true);
+    } finally {
+      // store 在内部处理回滚，Promise 结算后只展示 settings 回读值。
+      saving.current = false;
+      setSavingFrom(null);
+    }
+  }
+
+  return (
+    <Row
+      label={URL_PREVIEW_LABEL}
+      hint="默认关闭。开启后会访问链接所在网站，可能带上路径和查询参数。关闭不清除已有本地缓存。"
+    >
+      <span role="status" className={cn('shrink-0 text-[12px]', failed ? 'text-danger' : 'text-ink-2')}>
+        {savingFrom !== null ? '保存中…' : failed ? '保存失败' : enabled ? '已开启' : '已关闭'}
+      </span>
+      <Toggle
+        label={URL_PREVIEW_LABEL}
+        on={savingFrom ?? enabled}
+        saving={savingFrom !== null}
+        onChange={(next) => void save(next)}
+      />
+    </Row>
   );
 }
 
@@ -283,7 +448,7 @@ export function SettingsView({
   hotkeys: HotkeyStatus;
   /** 开机自启动的当前值；null = 尚未读到。 */
   autoStart: boolean | null;
-  onUpdate: (patch: Partial<Settings>) => void;
+  onUpdate: UpdateSettings;
   onGhost: (minutes: number) => void;
   onClearUnpinned: () => void;
   onClearAll: () => void;
@@ -401,8 +566,8 @@ export function SettingsView({
   }
 
   return (
-    <div className="cc-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pb-base">
-      <Section title="快捷键">
+    <SettingsLayout cancelClear={() => setPendingClear(null)}>
+      <Section section={SETTINGS_SECTIONS.hotkeys}>
         <Row
           label="唤起面板"
           hint={
@@ -445,10 +610,11 @@ export function SettingsView({
           label="Enter 自动粘贴"
           hint="关闭后双击记录只复制到剪贴板，不自动贴回原窗口"
         >
-          <Toggle on={settings.autoPaste} onChange={(autoPaste) => onUpdate({ autoPaste })} />
+          <Toggle label="Enter 自动粘贴" on={settings.autoPaste} onChange={(autoPaste) => onUpdate({ autoPaste })} />
         </Row>
         <Row label="开机自启动" hint="登录 Windows 后自动在托盘运行">
           <Toggle
+            label="开机自启动"
             on={autoStartOn}
             onChange={() => {
               const step = autoStartClick({ on: autoStartOn });
@@ -463,7 +629,7 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="外观">
+      <Section section={SETTINGS_SECTIONS.appearance}>
         <Row label="主题">
           <Segmented
             value={settings.theme}
@@ -485,7 +651,7 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="历史">
+      <Section section={SETTINGS_SECTIONS.history}>
         <Row
           label="条数上限"
           hint={'当前上限 ' + settings.historyLimit + ' 条，超出后最旧的未收藏记录会被清理'}
@@ -523,7 +689,7 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="小组件">
+      <Section section={SETTINGS_SECTIONS.widget}>
         <Row label="小组件宽度" hint={settings.widgetSize + ' px（240–400）'}>
           <input
             type="range"
@@ -546,7 +712,7 @@ export function SettingsView({
           />
         </Row>
         <Row label="失焦自动隐藏" hint="点走焦点后小组件自动收起">
-          <Toggle on={settings.hideOnBlur} onChange={(hideOnBlur) => onUpdate({ hideOnBlur })} />
+          <Toggle label="失焦自动隐藏" on={settings.hideOnBlur} onChange={(hideOnBlur) => onUpdate({ hideOnBlur })} />
         </Row>
         <Row label="当前形态">
           <button
@@ -559,7 +725,8 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="排除的应用">
+      <Section section={SETTINGS_SECTIONS.privacy}>
+        <UrlPreviewSetting enabled={settings.urlPreviewEnabled === true} onUpdate={onUpdate} />
         <Row
           label="不记录这些来源"
           hint="填 exe 文件名（也可以直接粘完整路径），来自它们的复制不会被记录"
@@ -599,7 +766,7 @@ export function SettingsView({
                   key={name}
                   type="button"
                   onClick={() => onUpdate({ excludeApps: addExcludeApp(settings.excludeApps, name) })}
-                  className="rounded-full border border-line px-snug py-[2px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+                  className="min-h-[24px] rounded-full border border-line px-snug py-[2px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
                 >
                   + {name}
                 </button>
@@ -619,8 +786,9 @@ export function SettingsView({
                 <button
                   type="button"
                   title={'不再排除 ' + name}
+                  aria-label={'不再排除 ' + name}
                   onClick={() => onUpdate({ excludeApps: removeExcludeApp(settings.excludeApps, name) })}
-                  className="shrink-0 rounded-full p-[2px] text-ink-3 transition-colors hover:text-accent"
+                  className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:text-danger"
                 >
                   <X size={11} aria-hidden />
                 </button>
@@ -632,7 +800,7 @@ export function SettingsView({
         <p className="text-[11px] leading-[1.6] text-ink-3">{excludeAppsHint(settings.excludeApps)}</p>
       </Section>
 
-      <Section title="AI 模型">
+      <Section section={SETTINGS_SECTIONS.models}>
         {aiProviders.length === 0 ? (
           <p className="text-[11px] leading-[1.6] text-ink-3">
             还没有配置模型。添加一个之后，就能在优化提示词时用它改写内容。
@@ -705,7 +873,7 @@ export function SettingsView({
         )}
       </Section>
 
-      <Section title="AI 自定义动作">
+      <Section section={SETTINGS_SECTIONS.actions}>
         {aiCustomActions.length === 0 ? (
           <p className="text-[11px] leading-[1.6] text-ink-3">
             还没有自定义动作。把常用的提示词固化下来，AI 助手面板上就会多一个专属按钮。
@@ -768,7 +936,7 @@ export function SettingsView({
         )}
       </Section>
 
-      <Section title="文字识别">
+      <Section section={SETTINGS_SECTIONS.ocr}>
         {/*
           ★ 状态文案直接复用 ocrView 的纯函数：面板与设置页说的是同一句话，
             两处各写一份迟早会有一处忘了改（尤其是失败原因那一支）。
@@ -789,7 +957,7 @@ export function SettingsView({
         ) : null}
       </Section>
 
-      <Section title="拼接">
+      <Section section={SETTINGS_SECTIONS.merge}>
         <Row
           label="拼接分隔符"
           hint="多选几条按 Ctrl+M 拼接时的连接符；选「自定义」后在右边输入（最多 8 个字符）"
@@ -816,8 +984,11 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="数据">
-        <Row label="清空未收藏" hint="保留已收藏的记录">
+      <Section section={SETTINGS_SECTIONS.data}>
+        <Row
+          label="清空未收藏"
+          hint={`清空全部历史中的未收藏记录，保留已收藏记录。超出回收站上限 ${settings.trashLimit} 条的部分将永久移除。`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -873,9 +1044,10 @@ export function SettingsView({
               <button
                 key={limit}
                 type="button"
+                aria-pressed={settings.trashLimit === limit}
                 onClick={() => onUpdate({ trashLimit: limit })}
                 className={cn(
-                  'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
+                  'min-h-[24px] rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
                   settings.trashLimit === limit
                     ? 'bg-surface text-ink shadow-card'
                     : 'text-ink-2 hover:text-ink',
@@ -904,11 +1076,11 @@ export function SettingsView({
 
         <div className="rounded-card border border-line bg-surface-2 px-snug py-tight">
           <div className="flex items-center gap-tight">
-            <Ghost size={14} className="text-accent" aria-hidden />
+            <Ghost size={14} className="text-danger" aria-hidden />
             <span className="text-[12px] text-ink">幽灵模式</span>
             <div className="flex-1" />
             {ghost.active ? (
-              <span className="text-[11px] text-accent">
+              <span className="text-[12px] text-danger">
                 剩余 {formatRemaining(ghost.remainingMs)}
                 {ghost.until ? '（到 ' + formatClock(ghost.until) + '）' : ''}
               </span>
@@ -957,7 +1129,7 @@ export function SettingsView({
               自定义开启
             </button>
           </div>
-          <p className="mt-tight text-[11px] leading-[1.7] text-accent">
+          <p className="mt-tight text-[12px] leading-[1.7] text-danger">
             幽灵模式会彻底停止剪贴板监听：期间复制的内容不会记录，结束后也不会补录；重启后不保留。
           </p>
         </div>
@@ -1022,7 +1194,7 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="版本与更新">
+      <Section section={SETTINGS_SECTIONS.updates}>
         <Row label="自动更新" hint={updateStatusText(updateStatus, APP_VERSION)}>
           <button
             type="button"
@@ -1039,7 +1211,7 @@ export function SettingsView({
         </p>
       </Section>
 
-      <Section title="关于">
+      <Section section={SETTINGS_SECTIONS.about}>
         <Row label="版本">
           <span className="shrink-0 text-[11px] text-ink-2">剪贴板酱 v{APP_VERSION}</span>
         </Row>
@@ -1048,7 +1220,7 @@ export function SettingsView({
         </Row>
         <Row
           label="隐私说明"
-          hint="数据只在本机 %APPDATA%\Clipchan，没有账号也没有遥测；全部联网行为见仓库 docs/privacy.md。"
+          hint="历史保存在本机 %APPDATA%\Clipchan。链接联网预览默认关闭。各项联网条件见仓库 docs/privacy.md。"
         >
           <button
             type="button"
@@ -1061,6 +1233,6 @@ export function SettingsView({
         </Row>
         <Row label="问题反馈" hint="遇到问题请在 GitHub 仓库提 issue，附上数据目录里 logs 文件夹下的日志。" />
       </Section>
-    </div>
+    </SettingsLayout>
   );
 }

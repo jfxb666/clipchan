@@ -34,7 +34,7 @@ import { bindClipStore, useClipStore, type AppMode, type View } from '../state/s
 import { ListPanel } from './ListPanel';
 import { ResizeHandles } from './ResizeHandles';
 import { SearchBar } from './SearchBar';
-import { Sidebar } from './Sidebar';
+import { QuickFilterBar, Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
 import { ToastStack } from './Toast';
 import { appToastTone, copyToast, mergeSeparatorLabel, pasteToast, type ToastTone } from './toastText';
@@ -44,7 +44,7 @@ import { TextViewer } from './TextViewer';
 import { OcrResultView } from './OcrResultView';
 import { QrResultView } from './QrResultView';
 import { qrStatusOf } from './qrView';
-import { viewerKindOf, viewerTitleOf } from './viewer';
+import { isCurrentViewerRequest, previewTargetId, viewerKindOf, viewerTitleOf } from './viewer';
 import { WidgetView, WIDGET_PREVIEW_COUNT } from './WidgetView';
 import { widgetWindowHeight } from './widgetFit';
 import { AssistView } from './AssistViewCard';
@@ -52,8 +52,9 @@ import { ocrErrorText, ocrSavedToast } from './ocrView';
 import { resolveKey, shouldPreventDefault } from './keymap';
 import { useAutoStart, useHotkeyStatus } from './usePlatformValue';
 import { OrganizeItemDialog } from './OrganizeItemDialog';
-import { filterChips } from './organizeView';
+import { filterBarState, removeFilterTag, type FilterChip } from './organizeView';
 import { batchActions, batchBarText, canBatchRemove } from './batchBar';
+import { itemIdAtVisibleIndex } from './visibleOrder';
 import { cn } from './util';
 
 /**
@@ -83,6 +84,9 @@ const OrganizeView = /*#__PURE__*/ lazy(() => import('./OrganizeViewCard').then(
 /** 连续复制提示条的存活时间（spec §7.5：5 秒后淡出，选中保持不动）。 */
 const MERGE_HINT_TTL_MS = 5000;
 
+/** 关闭时恢复完整侧栏、独立条件条和原底栏。 */
+const COMPACT_MAIN_NAV = true;
+
 /** 右键菜单的落点（屏幕坐标，由 ClipCard 的 clientX/clientY 带出）。 */
 interface MenuAnchor {
   id: string;
@@ -93,9 +97,11 @@ interface MenuAnchor {
 /** 全文 / 大图浮层的状态：内容异步取，取之前先开壳显示「正在读取…」。 */
 interface ViewerState {
   id: string;
+  requestId: number;
   kind: 'text' | 'image';
   title: string;
   text?: string;
+  partial?: boolean;
   imageUrl?: string;
   loading: boolean;
 }
@@ -116,6 +122,8 @@ export function App() {
   const items = useClipStore((s) => s.items);
   const selectedIds = useClipStore((s) => s.selectedIds);
   const loading = useClipStore((s) => s.loading);
+  const searchPending = useClipStore((s) => s.searchPending);
+  const searchError = useClipStore((s) => s.searchError);
   const total = useClipStore((s) => s.total);
   const settings = useClipStore((s) => s.settings);
   const ghost = useClipStore((s) => s.ghost);
@@ -146,6 +154,7 @@ export function App() {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   // ★ 传整个 settings 当 refreshKey：设置页改完快捷键后要重新读一次注册结果，
   //   否则「已生效 / 注册失败」永远停在启动那一刻的答案。
   //   用对象而不是拼接字符串：updateSettings 先乐观 set 一次、落库后再 set 一次，
@@ -172,6 +181,7 @@ export function App() {
   const [organizeItemId, setOrganizeItemId] = useState<string | null>(null);
   /** 全文 / 大图浮层；null = 关闭。 */
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const viewerSeqRef = useRef(0);
 
   /**
    * OCR 结果浮层：itemId 非空即打开。
@@ -215,6 +225,8 @@ export function App() {
 
   /** 小组件形态下收起侧栏，把宽度让给内容（spec §6.6 切形态改布局）。 */
   const widgetCompact = mode === 'widget';
+  const showMainList = view === 'list' && !widgetCompact;
+  const compactMainList = COMPACT_MAIN_NAV && showMainList;
 
   // ★ 小组件按内容自适应高度（用户反馈「小组件有一大部分是空白」）：
   //   窗口高度跟着可见条数走，条数少就变矮，不再用固定 420 把列表撑出留白。
@@ -377,6 +389,10 @@ export function App() {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable === true;
+      const inInteractiveControl = Boolean(
+        target?.closest?.('button, a, select, summary, [role=button], [role=menuitem]'),
+      );
+      const searchReady = !store.searchPending && store.searchError === null && !store.loading;
       const action = resolveKey(
         {
           key: event.key,
@@ -384,8 +400,20 @@ export function App() {
           metaKey: event.metaKey,
           shiftKey: event.shiftKey,
           altKey: event.altKey,
+          repeat: event.repeat,
+          isComposing: event.isComposing,
+          keyCode: event.keyCode,
         },
-        { inSearch, inEditable, selectedIds: store.selectedIds, ...escapeCtx.current },
+        {
+          inSearch,
+          inEditable,
+          inList: store.view === 'list' && store.mode !== 'widget',
+          searchReady,
+          inInteractiveControl,
+          selectedIds: store.selectedIds,
+          previewId: event.key === ' ' ? previewTargetId(store.items, store.selectedIds) : null,
+          ...escapeCtx.current,
+        },
       );
       if (action.type === 'none') return;
       if (shouldPreventDefault(action)) event.preventDefault();
@@ -422,16 +450,18 @@ export function App() {
         case 'copy':
           void copySelected();
           return;
+        case 'preview':
+          store.cancelConfirmClear();
+          void openViewer(action.id);
+          return;
         case 'paste':
           void store.pasteSelected();
           return;
         case 'paste-index': {
-          // ★ 数字键速贴（v1.2 A1）：贴主列表第 N 条，与双击同一个 paste 路径（选中+粘贴）。
-          //   ★ 这里必须用事件时刻的 store 快照取列表 —— 这个 effect 依赖是 []，
-          //     组件作用域的 items 会停在挂载那一刻（与 escapeCtx 走 ref 同一条教训）。
-          //   越界（列表不足 N 条）静默忽略，不响也不报。
-          const item = store.items[action.index - 1];
-          if (item) paste(item.id);
+          // ★ 数字键速贴（v1.2 A1）：按真实可见顺序取第 N 条；瀑布流返回 null 时静默忽略。
+          if (store.searchPending || store.searchError !== null || store.loading) return;
+          const id = itemIdAtVisibleIndex(store.items, store.settings.listLayout, action.index);
+          if (id) void paste(id);
           return;
         }
         case 'paste-plain': {
@@ -445,8 +475,26 @@ export function App() {
           return;
       }
     };
+    const onWindowBlur = () => useClipStore.getState().cancelConfirmClear();
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.dataset?.['ccSearch'] !== undefined ||
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable === true
+      ) {
+        useClipStore.getState().cancelConfirmClear();
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focusin', onFocusIn);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focusin', onFocusIn);
+    };
   }, []);
 
   // 连续复制提示条 5 秒后自动消失；只清提示，不动选中集（spec §7.5）。
@@ -458,6 +506,7 @@ export function App() {
 
   const paste = useCallback(async (id: string) => {
     const store = useClipStore.getState();
+    if (store.searchPending || store.searchError !== null) return;
     store.select(id);
     try {
       const result = await getPlatform().items.paste(id);
@@ -557,29 +606,28 @@ export function App() {
   const openViewer = useCallback(async (id: string) => {
     const item = useClipStore.getState().items.find((it) => it.id === id);
     const kind = viewerKindOf(item);
-    if (kind === 'none') return;
-    const title = viewerTitleOf(item);
-    if (kind === 'image') {
-      setViewer({ id, kind, title, loading: true });
-      try {
-        const url = await getPlatform().items.getFullImage(id);
-        setViewer((cur) => (cur && cur.id === id ? { ...cur, imageUrl: url, loading: false } : cur));
-      } catch {
-        setViewer((cur) => (cur && cur.id === id ? { ...cur, loading: false } : cur));
-      }
-      return;
-    }
-    setViewer({ id, kind, title, loading: true });
+    if (!item || kind === 'none') return;
+    const requestId = ++viewerSeqRef.current;
+    setViewer({ id, requestId, kind, title: viewerTitleOf(item), loading: true });
+    let content = '';
     try {
-      const text = await getPlatform().items.getText(id);
-      setViewer((cur) =>
-        cur && cur.id === id
-          ? { ...cur, text: text === '' ? (item?.preview ?? '') : text, loading: false }
-          : cur,
-      );
+      const api = getPlatform().items;
+      content = kind === 'image' ? await api.getFullImage(id) : await api.getText(id);
     } catch {
-      // 取全文失败就退回卡片上已有的预览，不让用户面对一个空壳。
-      setViewer((cur) => (cur && cur.id === id ? { ...cur, text: item?.preview ?? '', loading: false } : cur));
+      // 读取异常与空结果同样处理：图片显示不可用，文本仅供阅读摘要。
+    }
+    const result = kind === 'image' ? { imageUrl: content } : { text: content || item.preview, partial: !content };
+    setViewer((cur) =>
+      cur && isCurrentViewerRequest(cur, id, requestId) ? { ...cur, ...result, loading: false } : cur,
+    );
+  }, []);
+
+  const closeViewer = useCallback((reason: 'dismiss' | 'paste') => {
+    setViewer(null);
+    if (reason === 'paste') return;
+    const store = useClipStore.getState();
+    if (store.view === 'list' && store.mode !== 'widget' && document.hasFocus()) {
+      listRef.current?.focus({ preventScroll: true });
     }
   }, []);
 
@@ -590,15 +638,16 @@ export function App() {
    */
   const pasteViewerText = useCallback(async (edited: string) => {
     const store = useClipStore.getState();
+    const requestId = viewerSeqRef.current;
     try {
       const result = await getPlatform().items.pasteText(edited);
       const { text, tone } = pasteToast(result);
       store.toast(text, tone);
-      if (result.ok) setViewer(null);
+      if (result.ok && requestId === viewerSeqRef.current) closeViewer('paste');
     } catch (err) {
       store.toast(err instanceof Error ? err.message : String(err), 'error');
     }
-  }, []);
+  }, [closeViewer]);
 
   /**
    * 识别当前这一条。
@@ -980,21 +1029,22 @@ export function App() {
   const batchPaste = useCallback(async () => {
     const store = useClipStore.getState();
     const ids = store.selectedIds;
-    if (ids.length === 0) return;
+    if (ids.length < 2) return;
     try {
-      const { text, tone } = pasteToast(await getPlatform().items.pasteMany(ids));
+      const res = await getPlatform().items.pasteMany(ids);
+      const { text, tone } = pasteToast(res);
       store.toast(text, tone);
+      if (res.ok) store.select(null);
     } catch (err) {
       store.toast(err instanceof Error ? err.message : String(err), 'error');
     }
-    store.select(null);
     await store.load();
   }, []);
 
   const batchPin = useCallback(async (pinned: boolean) => {
     const store = useClipStore.getState();
     const ids = store.selectedIds;
-    if (ids.length === 0) return;
+    if (ids.length < 2) return;
     try {
       await getPlatform().items.pinMany(ids, pinned);
     } catch (err) {
@@ -1033,7 +1083,7 @@ export function App() {
   );
   const openDataFolder = useCallback(() => void useClipStore.getState().openDataFolder(), []);
   const updateSettings = useCallback(
-    (patch: Partial<Settings>) => void useClipStore.getState().updateSettings(patch),
+    (patch: Partial<Settings>) => useClipStore.getState().updateSettings(patch),
     [],
   );
 
@@ -1077,6 +1127,19 @@ export function App() {
    */
   const selectedItems = items.filter((it) => selectedIds.includes(it.id));
   const batchAllPinned = selectedItems.length > 0 && selectedItems.every((it) => it.pinned);
+  const visibleBatchActions = batchActions(selectedIds.length, batchAllPinned);
+
+  // 文件可以单条复制和贴回，但没有全文预览。刷新期间不允许提交旧结果。
+  const searchReady = !searchPending && searchError === null && !loading;
+  const singleId = compactMainList && searchReady && selectedIds.length === 1 ? selectedItems[0]?.id : undefined;
+  const showPreviewHint = singleId !== undefined && previewTargetId(items, selectedIds) === singleId;
+  const { chips, canClear, filterKey, hasOrgFilter } = filterBarState({ kind, q, tagFilter, folderFilter }, folders);
+  const removeFilterChip = (chip: FilterChip) => {
+    const s = useClipStore.getState();
+    if (chip.kind === 'tag') s.setTagFilter(removeFilterTag(s.tagFilter, chip.value));
+    else s.setFolderFilter(undefined);
+  };
+  const clearFilters = () => void useClipStore.getState().clearFilters();
 
   const glassClass = capabilities.frostedGlass ? 'cc-shell--glass' : 'cc-shell--glass-fallback';
 
@@ -1098,7 +1161,11 @@ export function App() {
           q={q}
           selectedIds={selectedIds}
           onSelect={(id) => useClipStore.getState().select(id)}
-          onPaste={(id) => void paste(id)}
+          onPaste={(id) => {
+            const s = useClipStore.getState();
+            if (s.searchPending || s.searchError !== null || s.loading) return;
+            void paste(id);
+          }}
           onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
           onSearch={(next) => useClipStore.getState().setQuery(next)}
           onShowAll={toggleMode}
@@ -1115,6 +1182,7 @@ export function App() {
           <Sidebar
             kind={kind}
             view={view}
+            compactNav={COMPACT_MAIN_NAV}
             onSelectKind={(next) => {
               useClipStore.getState().setView('list');
               useClipStore.getState().setKind(next);
@@ -1138,14 +1206,17 @@ export function App() {
           <Suspense fallback={<ViewSkeleton />}>
           {view === 'list' ? (
             <>
-              <div className="flex shrink-0 items-center gap-tight px-base py-snug">
+              <div className={cn('flex shrink-0 items-center gap-tight px-base', compactMainList ? 'py-tight' : 'py-snug')}>
                 <SearchBar
                   ref={searchRef}
                   value={q}
                   onChange={(next) => useClipStore.getState().setQuery(next)}
                   onArrowDown={() => {
-                    const first = useClipStore.getState().items[0];
-                    if (first) useClipStore.getState().select(first.id);
+                    const s = useClipStore.getState();
+                    if (s.searchPending || s.searchError !== null || s.loading) return;
+                    searchRef.current?.blur();
+                    const firstId = itemIdAtVisibleIndex(s.items, s.settings.listLayout, 1) ?? s.items[0]?.id;
+                    if (firstId) s.select(firstId);
                   }}
                   className="flex-1"
                 />
@@ -1185,26 +1256,23 @@ export function App() {
                 </button>
               </div>
 
-              {/*
-                筛选条（v1.0.0 ⑥⑧）：只把「当前生效的筛选」摆出来，条件本身由侧栏/整理视图设置。
-                ★ 无筛选时整条不渲染（不是渲染一个空 div）：列表顶部每一行都占高度，
-                  空节点会把列表整体往下推 8px 并挤掉一行卡片。
-              */}
-              {filterChips(tagFilter, folderFilter, folders).length > 0 ? (
+              {compactMainList ? (
+                <QuickFilterBar
+                  kind={kind}
+                  chips={chips}
+                  canClear={canClear}
+                  onKind={(next) => useClipStore.getState().setKind(next)}
+                  onRemove={removeFilterChip}
+                  onClear={clearFilters}
+                />
+              ) : showMainList && chips.length > 0 ? (
                 <div className="cc-no-drag mx-base mb-snug flex shrink-0 flex-wrap items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
-                  {filterChips(tagFilter, folderFilter, folders).map((chip) => (
+                  {chips.map((chip) => (
                     <button
                       key={chip.kind + ':' + chip.value}
                       type="button"
                       title="移除这条筛选"
-                      onClick={() => {
-                        if (chip.kind === 'tag') {
-                          useClipStore.getState().setTagFilter(tagFilter.filter((t) => t !== chip.value));
-                        } else {
-                          // 文件夹筛选是三态的，两种 chip（某个文件夹 / 未归类）移除后都回到「不限」。
-                          useClipStore.getState().setFolderFilter(undefined);
-                        }
-                      }}
+                      onClick={() => removeFilterChip(chip)}
                       className="flex shrink-0 items-center gap-[3px] rounded-button border border-line bg-surface px-snug py-[1px] hover:text-ink"
                     >
                       {chip.kind === 'tag' ? <Tags size={11} aria-hidden /> : <FolderTree size={11} aria-hidden />}
@@ -1215,10 +1283,7 @@ export function App() {
                   <div className="flex-1" />
                   <button
                     type="button"
-                    onClick={() => {
-                      useClipStore.getState().setTagFilter([]);
-                      useClipStore.getState().setFolderFilter(undefined);
-                    }}
+                    onClick={clearFilters}
                     className="shrink-0 rounded-button px-[6px] py-[1px] hover:bg-surface hover:text-ink"
                   >
                     清空筛选
@@ -1242,14 +1307,14 @@ export function App() {
               ) : null}
 
               {/*
-                批量操作栏（P2-8）：选中集非空时出现。
+                批量操作栏（P2-8）：仅多选时出现。
                 ★ 按钮集合由 batchBar 的纯函数决定（能单测），这里只负责派发。
               */}
-              {selectedIds.length > 0 ? (
+              {visibleBatchActions.length > 0 ? (
                 <div className="cc-no-drag mx-base mb-snug flex shrink-0 items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
                   <span>{batchBarText(selectedIds.length)}</span>
                   <div className="flex-1" />
-                  {batchActions(selectedIds.length, batchAllPinned).map((action) => (
+                  {visibleBatchActions.map((action) => (
                     <button
                       key={action.key}
                       type="button"
@@ -1281,11 +1346,18 @@ export function App() {
               ) : null}
 
               <ListPanel
+                listRef={listRef}
+                filterKey={filterKey}
+                hasOrgFilter={hasOrgFilter}
+                onClearFilters={clearFilters}
                 items={items}
                 kind={kind}
                 q={q}
                 selectedIds={selectedIds}
                 loading={loading}
+                searchPending={searchPending}
+                searchError={searchError}
+                onRetrySearch={() => void useClipStore.getState().load()}
                 onSelect={(id, opts) => useClipStore.getState().select(id, opts)}
                 onPaste={(id) => void paste(id)}
                 onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
@@ -1297,22 +1369,61 @@ export function App() {
                 layout={settings.listLayout}
               />
 
-              <div className="flex shrink-0 items-center gap-tight border-t border-line px-base py-[6px] text-[11px] text-ink-3">
-                {/* 真实总数（不是已加载条数）：列表分页 200 条一页，用 items.length 会少报。 */}
-                <span>共 {total} 条</span>
-                <span>·</span>
-                <span>单击选中 · 双击粘贴 · 右键更多</span>
-                <div className="flex-1" />
-                <button
-                  type="button"
-                  title="设置"
-                  onClick={() => useClipStore.getState().setView('settings')}
-                  className="flex items-center gap-[4px] rounded-button px-tight py-[2px] hover:bg-surface-2 hover:text-ink-2"
+              {showMainList ? (
+                <footer
+                  className={cn(
+                    'cc-no-drag flex min-w-0 shrink-0 items-center gap-tight whitespace-nowrap border-t border-line px-base text-ink-3',
+                    compactMainList ? 'h-[40px] bg-surface text-[12px]' : 'py-[6px] text-[11px]',
+                  )}
                 >
-                  <Settings2 size={12} aria-hidden />
-                  设置
-                </button>
-              </div>
+                  {/* total 是筛选后的总数，含尚未加载的分页。 */}
+                  <span className="shrink-0 tabular-nums">共 {total} 条</span>
+                  {compactMainList && searchPending ? (
+                    <span className="shrink-0">正在搜索…</span>
+                  ) : compactMainList && searchError !== null ? (
+                    <span className="shrink-0 text-danger">刷新失败</span>
+                  ) : showPreviewHint ? (
+                    <span className="shrink-0 text-primary">Space 预览</span>
+                  ) : null}
+                  <span className="hidden min-w-0 truncate md:block">
+                    单击选中 · 双击{settings.autoPaste ? '粘贴' : '复制'} · 右键更多
+                  </span>
+                  <div className="ml-auto flex shrink-0 items-center gap-tight">
+                    {compactMainList ? (
+                      <button
+                        type="button"
+                        disabled={!singleId}
+                        onClick={() => singleId && void copyItem(singleId)}
+                        className="h-8 w-14 rounded-button border border-line text-ink-2 enabled:hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-ink-3"
+                      >
+                        复制
+                      </button>
+                    ) : null}
+                    {compactMainList && settings.autoPaste ? (
+                      <button
+                        type="button"
+                        disabled={!singleId}
+                        onClick={() => singleId && void paste(singleId)}
+                        className="h-8 w-14 rounded-button bg-primary text-on-primary enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-ink-3"
+                      >
+                        贴回
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      title="设置"
+                      onClick={() => useClipStore.getState().setView('settings')}
+                      className={cn(
+                        'flex items-center gap-micro rounded-button px-tight hover:bg-surface-2 hover:text-ink-2',
+                        compactMainList ? 'h-8' : 'py-[2px]',
+                      )}
+                    >
+                      <Settings2 size={12} aria-hidden />
+                      设置
+                    </button>
+                  </div>
+                </footer>
+              ) : null}
             </>
           ) : null}
 
@@ -1456,6 +1567,8 @@ export function App() {
       <TextViewer
         open={viewer !== null}
         title={viewer?.title ?? ''}
+        kind={viewer?.kind}
+        partial={viewer?.partial}
         text={viewer?.text}
         imageUrl={viewer?.imageUrl}
         loading={viewer?.loading}
@@ -1463,7 +1576,7 @@ export function App() {
         // （ListPanel 的 term 也是它），语法查询不做二次加工，规则与卡片一字不差。
         term={q}
         onCopy={(text) => void writeClipboard(text).then(() => toast('已复制到剪贴板', 'ok'))}
-        onClose={() => setViewer(null)}
+        onClose={() => closeViewer('dismiss')}
         onPasteText={(edited) => void pasteViewerText(edited)}
         onSaveAsSnippet={(text) => void createSnippet({ title: '', content: text })}
       />
@@ -1497,7 +1610,11 @@ export function App() {
         onClose={closeQr}
       />
 
-      <ToastStack toasts={toasts} onDismiss={(id) => useClipStore.getState().dismissToast(id)} />
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => useClipStore.getState().dismissToast(id)}
+        className={showMainList ? 'bottom-[56px]' : undefined}
+      />
     </div>
   );
 }

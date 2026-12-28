@@ -8,12 +8,8 @@ describe('batchActions', () => {
     expect(batchActions(-1, false)).toEqual([]);
   });
 
-  it('1 条：粘贴 / 收藏 / 删除', () => {
-    expect(batchActions(1, false)).toEqual([
-      { key: 'paste', label: '粘贴为一条' },
-      { key: 'pin', label: '收藏' },
-      { key: 'remove', label: '删除', danger: true },
-    ]);
+  it('1 条时不显示批量动作栏，单选走卡片/菜单操作', () => {
+    expect(batchActions(1, false)).toEqual([]);
   });
 
   it('多条未全收藏时是「收藏」', () => {
@@ -41,8 +37,8 @@ describe('batchBarText', () => {
     expect(batchBarText(3)).toBe('已选 3 条');
   });
 
-  it('一条', () => {
-    expect(batchBarText(1)).toBe('已选 1 条');
+  it('一条时不显示批量栏计数', () => {
+    expect(batchBarText(1)).toBe('');
   });
 
   it('0 条是空串', () => {
@@ -51,8 +47,8 @@ describe('batchBarText', () => {
 });
 
 describe('canBatchRemove', () => {
-  it('有选中才能删', () => {
-    expect(canBatchRemove(1)).toBe(true);
+  it('至少两条才能批量删除', () => {
+    expect(canBatchRemove(1)).toBe(false);
     expect(canBatchRemove(9)).toBe(true);
   });
 

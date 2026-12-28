@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_SCENES, sceneById, type Scene } from './scenes';
 
-/** 计划 Task 3 Step 1「四个内置场景齐全」：按 id 排序后的期望值。 */
-const EXPECTED_IDS = ['ai-generation', 'casual', 'general', 'product'];
+/** 五个内置场景齐全：按 id 排序后的期望值。 */
+const EXPECTED_IDS = ['ai-generation', 'casual', 'general', 'poteto', 'product'];
 
 /** 用查表方式定位场景，避免测试依赖数组顺序。 */
 function byId(id: string): Scene | undefined {
@@ -15,7 +15,7 @@ function rulesOf(id: string): string {
 }
 
 describe('scenes · 内置场景数据', () => {
-  it('四个内置场景齐全，id 与计划一致', () => {
+  it('五个内置场景齐全，id 与计划一致', () => {
     expect([...BUILTIN_SCENES.map((s) => s.id)].sort()).toEqual(EXPECTED_IDS);
   });
 
@@ -48,6 +48,16 @@ describe('scenes · 内置场景数据', () => {
     expect(rulesOf('casual')).toMatch(/渠道/);
     expect(rulesOf('casual')).toMatch(/口吻/);
     expect(rulesOf('casual')).toMatch(/直接可发/);
+    // poteto：先深后快 / 根因 / 先减后加 / 竞争方案 / 可验证小步 / 真实证据 / Non-goals 与 [待确认]
+    expect(byId('poteto')?.rules.length ?? 0).toBeGreaterThanOrEqual(6);
+    expect(rulesOf('poteto')).toMatch(/先深后快/);
+    expect(rulesOf('poteto')).toMatch(/根因/);
+    expect(rulesOf('poteto')).toMatch(/先减后加/);
+    expect(rulesOf('poteto')).toMatch(/竞争方案/);
+    expect(rulesOf('poteto')).toMatch(/可验证小步/);
+    expect(rulesOf('poteto')).toMatch(/验证证据/);
+    expect(rulesOf('poteto')).toMatch(/Non-goals/);
+    expect(rulesOf('poteto')).toMatch(/\[待确认\]/);
   });
 
   it('id 唯一', () => {

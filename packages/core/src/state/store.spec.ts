@@ -30,7 +30,7 @@ import { TRASH_PAGE_SIZE } from '../ui/trashViewLogic';
 /**
  * store 的单测全部用假平台适配器注入（setPlatform），不真连 Electron。
  * 重点覆盖两条硬要求：
- *   1. setQuery 防抖 300ms —— 连打 3 次只发 1 次请求；
+ *   1. setQuery 防抖期间连打 3 次只发 1 次请求；
  *   2. hasMore=false 时 loadMore() 不发请求。
  */
 
@@ -537,8 +537,8 @@ describe('useClipStore 列表加载', () => {
   });
 });
 
-describe('setQuery 防抖 300ms', () => {
-  it('300ms 内连打 3 次只发 1 次请求，且用最后一次的词', async () => {
+describe('setQuery 防抖与旧结果失效', () => {
+  it('120ms 内连打 3 次只发 1 次请求，且用最后一次的词', async () => {
     vi.useFakeTimers();
     const fake = makeFakeAdapter([item('a')]);
     setPlatform(fake.adapter);
@@ -548,6 +548,7 @@ describe('setQuery 防抖 300ms', () => {
     setQuery('ab');
     setQuery('abc');
 
+    expect(QUERY_DEBOUNCE_MS).toBe(120);
     await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS - 1);
     expect(fake.listCalls).toHaveLength(0);
 
@@ -568,6 +569,338 @@ describe('setQuery 防抖 300ms', () => {
     await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
 
     expect(fake.listCalls.map((c) => c.q)).toEqual(['one', 'two']);
+  });
+
+  it('改词立即清除预选，防抖和请求期间都不能用 ↓ + Enter 提交旧行', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('1'), item('2')]);
+    setPlatform(fake.adapter);
+    const store = useClipStore.getState();
+    await store.load();
+    store.applyBurstHint(['1', '2'], 2);
+
+    store.setQuery('设计');
+    expect(useClipStore.getState()).toMatchObject({
+      searchPending: true, searchError: null, selectedId: null, selectedIds: [], mergeHint: null,
+    });
+    store.select('1');
+    store.moveSelection(1);
+    store.applyBurstHint(['1', '2'], 2);
+    await store.pasteSelected();
+    expect(useClipStore.getState()).toMatchObject({ selectedIds: [], mergeHint: null });
+    expect(fake.pasteCalls).toEqual([]);
+
+    vi.advanceTimersByTime(QUERY_DEBOUNCE_MS);
+    expect(useClipStore.getState()).toMatchObject({ loading: true, searchPending: true });
+    await store.pasteSelected();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useClipStore.getState()).toMatchObject({ searchPending: false, selectedIds: [] });
+    expect(fake.pasteCalls).toEqual([]);
+  });
+
+  it('旧请求在防抖期间返回时不能写入结果或解除等待', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('旧')]);
+    setPlatform(fake.adapter);
+    const { load, setQuery } = useClipStore.getState();
+    const old = load();
+    setQuery('新');
+    await old;
+
+    expect(useClipStore.getState()).toMatchObject({ items: [], searchPending: true, searchError: null });
+  });
+
+  it('新结果先到，迟到的旧请求不能覆盖它', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('新')]);
+    setPlatform(fake.adapter);
+    let finishOld!: (items: ClipItemDTO[]) => void;
+    const pending = new Promise<ClipItemDTO[]>((resolve) => { finishOld = resolve; });
+    vi.spyOn(fake.adapter.items, 'list').mockReturnValueOnce(pending);
+    const { load, setQuery } = useClipStore.getState();
+    const old = load();
+    setQuery('新');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(useClipStore.getState().items).toEqual([item('新')]);
+
+    finishOld([item('旧')]);
+    await old;
+    expect(useClipStore.getState()).toMatchObject({ items: [item('新')], searchPending: false, searchError: null });
+  });
+
+  it('旧请求在防抖期间失败时不报错、不解除等待', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    vi.spyOn(fake.adapter.items, 'list').mockRejectedValueOnce(new Error('旧请求失败'));
+    const old = useClipStore.getState().load();
+    useClipStore.getState().setQuery('新');
+    await old;
+
+    expect(useClipStore.getState()).toMatchObject({ searchPending: true, searchError: null, toasts: [] });
+  });
+
+  it('已过期的表达式查询失败时不再补发 list 和 count', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    vi.spyOn(fake.adapter.items, 'searchPage').mockRejectedValueOnce(new Error('旧请求失败'));
+    const { setQuery } = useClipStore.getState();
+    setQuery('foo AND bar');
+    vi.advanceTimersByTime(QUERY_DEBOUNCE_MS);
+    setQuery('新');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fake.listCalls).toEqual([]);
+    expect(fake.countCalls).toEqual([]);
+    expect(useClipStore.getState()).toMatchObject({ searchPending: true, searchError: null });
+  });
+
+  it('改词后废止在途分页，且不能用旧列表长度请求新词的下一页', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter(Array.from({ length: PAGE_SIZE + 1 }, (_, i) => item(String(i))));
+    setPlatform(fake.adapter);
+    const { load, loadMore, setQuery } = useClipStore.getState();
+    await load();
+    const more = loadMore();
+    setQuery('新');
+    await more;
+    await loadMore();
+
+    expect(useClipStore.getState().items).toHaveLength(PAGE_SIZE);
+    expect(fake.listCalls).toHaveLength(2);
+    expect(useClipStore.getState().searchPending).toBe(true);
+  });
+
+  it('稳定时重复输入相同的词保留选中，不重复请求', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('a')]);
+    setPlatform(fake.adapter);
+    const { setQuery, select } = useClipStore.getState();
+    setQuery('设计');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    select('a');
+    setQuery('设计');
+    expect(useClipStore.getState()).toMatchObject({ searchPending: false, selectedIds: ['a'] });
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(fake.listCalls).toHaveLength(1);
+  });
+
+  it('防抖中切分类立即按最新条件查询，计时器不再重复请求', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const { setQuery, setKind } = useClipStore.getState();
+    setQuery('设计');
+    setKind('image');
+    expect(fake.listCalls[0]).toMatchObject({ q: '设计', kind: 'image', offset: 0 });
+    expect(useClipStore.getState().searchPending).toBe(true);
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(fake.listCalls).toHaveLength(1);
+    expect(useClipStore.getState().searchPending).toBe(false);
+  });
+
+  it('旧列表的收藏操作迟到失败时，不能把已更新的搜索结果回滚成旧行', async () => {
+    const fake = makeFakeAdapter([item('旧')]);
+    setPlatform(fake.adapter);
+    const { load, togglePin, setQuery, pasteSelected } = useClipStore.getState();
+    await load();
+    let failPin!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { failPin = reject; });
+    vi.spyOn(fake.adapter.items, 'togglePin').mockReturnValueOnce(pending);
+    const pin = togglePin('旧');
+    setQuery('新');
+    vi.spyOn(fake.adapter.items, 'list').mockResolvedValueOnce([item('新')]);
+    await load();
+    failPin(new Error('收藏失败'));
+    await pin;
+    await pasteSelected();
+    expect(fake.pasteCalls).toEqual(['新']);
+  });
+
+  it('查询失败会清空旧列表和选择，重试成功才恢复粘贴', async () => {
+    const fake = makeFakeAdapter([item('1'), item('2')]);
+    setPlatform(fake.adapter);
+    const { load, select, pasteSelected } = useClipStore.getState();
+    await load();
+    select('2');
+    vi.spyOn(fake.adapter.items, 'list').mockRejectedValueOnce(new Error('数据库忙'));
+
+    await load();
+    expect(useClipStore.getState()).toMatchObject({
+      searchError: '数据库忙', searchPending: false, loading: false,
+      items: [], selectedId: null, selectedIds: [], hasMore: false, total: 0,
+    });
+    await pasteSelected();
+    expect(fake.pasteCalls).toEqual([]);
+
+    await load();
+    expect(useClipStore.getState().searchError).toBeNull();
+    select('2');
+    await pasteSelected();
+    expect(fake.pasteCalls).toEqual(['2']);
+  });
+
+  it('失败时相同的词可以重新搜索，等待期间立即清除旧错误', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('1')]);
+    setPlatform(fake.adapter);
+    vi.spyOn(fake.adapter.items, 'list').mockRejectedValueOnce(new Error());
+    const { setQuery } = useClipStore.getState();
+    setQuery('设计');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(useClipStore.getState()).toMatchObject({ searchError: '未能刷新结果', searchPending: false, q: '设计' });
+    setQuery('设计');
+    expect(useClipStore.getState()).toMatchObject({ searchError: null, searchPending: true });
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(useClipStore.getState()).toMatchObject({ items: [item('1')], searchError: null, searchPending: false });
+  });
+});
+
+describe('文件筛选与 clearFilters', () => {
+  const all = { kind: 'all', limit: PAGE_SIZE, offset: 0 };
+
+  it('「全部」只撤销类型，搜索框清空只撤销关键词，两者都保留标签和未归类', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    useClipStore.setState({ kind: 'favorite', q: '设计', tagFilter: ['工作'], folderFilter: null });
+    const store = useClipStore.getState();
+    const base = { ...all, tags: ['工作'], folderId: null };
+
+    store.setKind('all');
+    expect(fake.listCalls).toStrictEqual([{ ...base, q: '设计' }]);
+    store.setKind('files');
+    store.setQuery('');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+
+    expect(fake.listCalls).toStrictEqual([
+      { ...base, q: '设计' }, { ...base, kind: 'files', q: '设计' }, { ...base, kind: 'files' },
+    ]);
+    expect(fake.countCalls).toStrictEqual(fake.listCalls);
+    expect(useClipStore.getState()).toMatchObject({
+      kind: 'files', q: '', tagFilter: ['工作'], folderFilter: null,
+    });
+  });
+
+  it('文件首屏、总数和第二页沿用同一组条件，第二页只增加偏移量', async () => {
+    vi.useFakeTimers();
+    const files = Array.from({ length: PAGE_SIZE + 1 }, (_, i) =>
+      item(String(i), { kind: 'files', preview: '设计稿 ' + i, tags: ['工作'] }),
+    );
+    const fake = makeFakeAdapter(files);
+    setPlatform(fake.adapter);
+    useClipStore.setState({ q: '设计', tagFilter: ['工作'], folderFilter: null });
+    const store = useClipStore.getState();
+
+    store.setKind('files');
+    await vi.advanceTimersByTimeAsync(0);
+    const query = { ...all, kind: 'files', q: '设计', tags: ['工作'], folderId: null };
+    expect(fake.listCalls).toStrictEqual([query]);
+    expect(fake.countCalls).toStrictEqual([query]);
+    expect(useClipStore.getState()).toMatchObject({ total: files.length, hasMore: true });
+    expect(useClipStore.getState().items).toHaveLength(PAGE_SIZE);
+
+    await store.loadMore();
+    expect(fake.listCalls[1]).toStrictEqual({ ...query, offset: PAGE_SIZE });
+    expect(fake.countCalls).toHaveLength(1);
+    expect(useClipStore.getState().items).toEqual(files);
+    expect(useClipStore.getState()).toMatchObject({ total: files.length, hasMore: false });
+  });
+
+  it('输入后 119ms 切到文件再立即清除，迟到的文件页和总数都不能覆盖新结果', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('新')]);
+    setPlatform(fake.adapter);
+    const list = vi.spyOn(fake.adapter.items, 'list').mockImplementationOnce(() =>
+      new Promise((resolve) => setTimeout(() => resolve([item('旧', { kind: 'files' })]), 200)),
+    );
+    const count = vi.spyOn(fake.adapter.items, 'count').mockResolvedValueOnce(15);
+    const store = useClipStore.getState();
+
+    store.setQuery('设计');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS - 1);
+    expect(list).not.toHaveBeenCalled();
+    store.setKind('files');
+    store.clearFilters();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useClipStore.getState()).toMatchObject({ kind: 'all', q: '', items: [item('新')], total: 1 });
+    store.select('新');
+    await vi.advanceTimersByTimeAsync(300);
+
+    const requests = [[{ ...all, kind: 'files', q: '设计' }], [all]];
+    expect(list.mock.calls).toStrictEqual(requests);
+    expect(count.mock.calls).toStrictEqual(requests);
+    expect(useClipStore.getState()).toMatchObject({
+      items: [item('新')], total: 1, selectedIds: ['新'], searchPending: false, searchError: null,
+    });
+  });
+
+  it('一次清除所有条件和语法错误，撤销残留防抖，重复点击只加载一轮并保留布局', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('新')]);
+    setPlatform(fake.adapter);
+    const settings: Settings = { ...DEFAULT_SETTINGS, listLayout: 'timeline' };
+    useClipStore.setState({ kind: 'files', tagFilter: ['工作', '紧急'], folderFilter: 'f1', settings });
+    const store = useClipStore.getState();
+    store.setQuery('after:2024-13-01');
+    expect(useClipStore.getState().searchErrors.length).toBeGreaterThan(0);
+
+    store.clearFilters();
+    expect(useClipStore.getState()).toMatchObject({
+      kind: 'all', q: '', searchErrors: [], tagFilter: [], folderFilter: undefined,
+      loading: true, searchPending: true, searchError: null,
+    });
+    expect(fake.listCalls).toStrictEqual([all]);
+    store.clearFilters();
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS * 2);
+
+    expect(fake.listCalls).toStrictEqual([all]);
+    expect(fake.countCalls).toStrictEqual([all]);
+    expect(fake.searchPageCalls).toEqual([]);
+    expect(useClipStore.getState().settings).toBe(settings);
+    expect(useClipStore.getState()).toMatchObject({ searchPending: false, loading: false, total: 1 });
+  });
+
+  it('只有未归类条件时也清除，作废旧分页、待确认清空与预选，即使结果有同一条记录', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('a')]);
+    setPlatform(fake.adapter);
+    const clear = vi.spyOn(fake.adapter.items, 'clearUnpinned');
+    const list = vi.spyOn(fake.adapter.items, 'list').mockImplementationOnce(() =>
+      new Promise((resolve) => setTimeout(() => resolve([item('旧分页')]), 50)),
+    );
+    useClipStore.setState({ items: [item('a'), item('b')], hasMore: true, folderFilter: null });
+    const store = useClipStore.getState();
+    store.applyBurstHint(['a', 'b'], 2);
+    store.pressClearUnpinned();
+    const page = store.loadMore();
+    expect(useClipStore.getState()).toMatchObject({ confirmClear: true, selectedIds: ['a', 'b'] });
+
+    store.clearFilters();
+    expect(useClipStore.getState()).toMatchObject({
+      folderFilter: undefined, confirmClear: false, selectedId: null, selectedIds: [],
+      mergeHint: null, hasMore: false, searchPending: true,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    await page;
+    expect(list.mock.calls).toStrictEqual([[{ ...all, offset: 2, folderId: null }], [all]]);
+    expect(useClipStore.getState()).toMatchObject({ items: [item('a')], selectedId: null, selectedIds: [] });
+    store.pressClearUnpinned();
+    expect(clear).not.toHaveBeenCalled();
+    expect(useClipStore.getState().confirmClear).toBe(true);
+  });
+
+  it('未筛选时不发请求，不改动已有选择', () => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    useClipStore.setState({ items: [item('a')], selectedId: 'a', selectedIds: ['a'] });
+    const before = useClipStore.getState();
+    before.clearFilters();
+    expect(useClipStore.getState()).toBe(before);
+    expect(fake.listCalls).toEqual([]);
+    expect(fake.countCalls).toEqual([]);
+    expect(fake.searchPageCalls).toEqual([]);
   });
 });
 
@@ -656,6 +989,22 @@ describe('选择与操作', () => {
 });
 
 describe('设置 / 幽灵模式 / 订阅', () => {
+  it('链接预览设置写入失败后回滚到原设置并提示错误', async () => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const before: Settings = { ...DEFAULT_SETTINGS, listLayout: 'source', urlPreviewEnabled: false };
+    useClipStore.setState({ settings: before });
+    const save = vi.spyOn(fake.adapter.settings, 'set').mockRejectedValueOnce(new Error('设置写入失败'));
+
+    const saving = useClipStore.getState().updateSettings({ urlPreviewEnabled: true });
+    expect(useClipStore.getState().settings.urlPreviewEnabled).toBe(true);
+    await saving;
+
+    expect(save.mock.calls).toEqual([[{ urlPreviewEnabled: true }]]);
+    expect(useClipStore.getState().settings).toEqual(before);
+    expect(useClipStore.getState().toasts.at(-1)).toMatchObject({ tone: 'error', text: '设置写入失败' });
+  });
+
   it('updateSettings 落库并同步 widgetSize 到窗口', async () => {
     const fake = makeFakeAdapter([]);
     setPlatform(fake.adapter);
@@ -770,9 +1119,58 @@ describe('total 是真实总数（不是已加载条数）', () => {
 });
 
 describe('pressClearUnpinned 二次确认', () => {
+  it.each([
+    ['改搜索词', () => useClipStore.getState().setQuery('设计')],
+    ['切换视图', () => useClipStore.getState().setView('settings')],
+    ['打开整理页', () => useClipStore.getState().openOrganize()],
+    ['切换分类', () => useClipStore.getState().setKind('image')],
+    ['筛选标签', () => useClipStore.getState().setTagFilter(['工作'])],
+    ['筛选文件夹', () => useClipStore.getState().setFolderFilter(null)],
+    ['主动取消', () => useClipStore.getState().cancelConfirmClear()],
+  ])('%s 后取消待确认状态，再按一次只提示', async (_, change) => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const clear = vi.spyOn(fake.adapter.items, 'clearUnpinned');
+    const { pressClearUnpinned } = useClipStore.getState();
+    pressClearUnpinned();
+    vi.advanceTimersByTime(100);
+    change();
+    expect(useClipStore.getState().confirmClear).toBe(false);
+
+    pressClearUnpinned();
+    expect(clear).not.toHaveBeenCalled();
+    // 第一次确认的计时器不能提前结束新窗口。
+    await vi.advanceTimersByTimeAsync(CLEAR_CONFIRM_TTL_MS - 100);
+    expect(useClipStore.getState().confirmClear).toBe(true);
+  });
+
+  it.each([
+    { kind: 'image' as const },
+    { q: '设计' },
+    { tagFilter: ['工作'] },
+    { folderFilter: 'f1' },
+    { folderFilter: null },
+  ])('筛选 %j 时首次按下只警告全部历史范围和实际回收站上限', (filter) => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const clear = vi.spyOn(fake.adapter.items, 'clearUnpinned');
+    useClipStore.setState({ ...filter, settings: { ...DEFAULT_SETTINGS, trashLimit: 137 } });
+
+    useClipStore.getState().pressClearUnpinned();
+
+    const toast = useClipStore.getState().toasts.at(-1);
+    expect(toast?.tone).toBe('warn');
+    expect(toast?.text).toContain('全部历史');
+    expect(toast?.text).toContain('不只是当前筛选');
+    expect(toast?.text).toContain('回收站上限 137 条');
+    expect(clear).not.toHaveBeenCalled();
+  });
+
   it('第一次按只提示，不调用主进程', async () => {
     const fake = makeFakeAdapter([item('a')]);
     setPlatform(fake.adapter);
+    useClipStore.setState({ q: '   ' });
     let cleared = 0;
     const original = fake.adapter.items.clearUnpinned;
     fake.adapter.items.clearUnpinned = async () => {
@@ -785,6 +1183,7 @@ describe('pressClearUnpinned 二次确认', () => {
     expect(cleared).toBe(0);
     expect(useClipStore.getState().confirmClear).toBe(true);
     expect(useClipStore.getState().toasts.at(-1)?.text).toContain('再按一次');
+    expect(useClipStore.getState().toasts.at(-1)?.text).not.toContain('当前筛选');
     expect(useClipStore.getState().toasts.at(-1)?.tone).toBe('warn');
   });
 
@@ -1284,7 +1683,7 @@ describe('搜索升级：q 解析成结构化查询（v1.0.0 ⑧）', () => {
     expect(useClipStore.getState().loading).toBe(false);
   });
 
-  it('searchErrors 立刻写入（不等防抖），请求仍然 300ms 后才发', async () => {
+  it('searchErrors 立刻写入，请求等防抖结束后才发', async () => {
     vi.useFakeTimers();
     const fake = makeFakeAdapter([item('a')]);
     setPlatform(fake.adapter);
@@ -1429,9 +1828,8 @@ describe('标签 / 文件夹筛选（v1.0.0 ⑥）', () => {
 
     useClipStore.getState().setTagFilter(['工作']);
 
-    expect(useClipStore.getState().selectedIds).toEqual([]);
-    // selectedId 由重载后的结果收敛（旧选中行已不在列表里 → 变成 null）
-    await vi.waitFor(() => expect(useClipStore.getState().selectedId).toBeNull());
+    expect(useClipStore.getState()).toMatchObject({ selectedIds: [], selectedId: null, searchPending: true });
+    await vi.waitFor(() => expect(useClipStore.getState().searchPending).toBe(false));
   });
 
   it('★ loadMore 用与 load 完全相同的条件（kind/q/tags/folderId/expr/time）', async () => {
@@ -1903,5 +2301,32 @@ describe('errorText：剥掉 Electron IPC 拒绝的样板前缀', () => {
     expect(errorText(new Error("Error invoking remote method 'x': Error: "))).toBe(
       "Error invoking remote method 'x': Error: ",
     );
+  });
+});
+
+describe('visibleOrder 集成：按来源分组时键盘导航与默认提交', () => {
+  it('moveSelection 与 pasteSelected 在 source 布局下按分组顺序前进（第 2 位是同来源的 7 而非 2）', async () => {
+    const sample = [
+      item('1', { createdAt: 90, sourceApp: 'Code.exe' }),
+      item('2', { createdAt: 80, sourceApp: 'chrome.exe' }),
+      item('7', { createdAt: 70, sourceApp: 'Code.exe' }),
+    ];
+    const fake = makeFakeAdapter(sample);
+    const pasteSpy = vi.spyOn(fake.adapter.items, 'paste');
+    setPlatform(fake.adapter);
+
+    await useClipStore.getState().load();
+    useClipStore.setState({ settings: { ...useClipStore.getState().settings, listLayout: 'source' } });
+
+    await useClipStore.getState().pasteSelected();
+    expect(pasteSpy).toHaveBeenLastCalledWith('1');
+
+    useClipStore.getState().moveSelection(1);
+    expect(useClipStore.getState().selectedId).toBe('1');
+    useClipStore.getState().moveSelection(1);
+    expect(useClipStore.getState().selectedId).toBe('7');
+
+    await useClipStore.getState().pasteSelected();
+    expect(pasteSpy).toHaveBeenLastCalledWith('7');
   });
 });

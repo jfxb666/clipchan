@@ -44,8 +44,8 @@ import type { TargetTracker } from './target-tracker';
  * - `writeImage`：原图**字节**（PNG/JPEG），调用方自己 `nativeImage.createFromBuffer(bytes)`
  *   再 `clipboard.writeImage`（这样本模块不依赖 electron）；
  * - `writeFiles`：文件记录，写**标准 CF_HDROP**（走原生助手，见 helper.ts 的 writeFiles）。
- *   ★ 可选：手机端 / 老平台没有这个能力，此时编排层诚实回 `no-target`，不假装复制成功；
- *   ★ 返回 false / reject = 真的没写成功（助手不可用、剪贴板被占用），编排层回 `send-failed`。
+ *   ★ 可选：手机端 / 老平台没有这个能力，此时编排层诚实回 `unsupported`，不假装复制成功；
+ *   ★ 返回 false = 真的没写成功，编排层回 `write-failed`。
  *     之所以允许 Promise，是因为真正的写入要过一次助手进程的行协议往返；
  * - `writeRich`：同时写 text/html 与 text/plain。★ 可选，没有就退回 `writeText`。
  */
@@ -86,7 +86,7 @@ export interface PasteServiceDeps {
   writer: ClipboardWriter;
   /**
    * 数据目录（%APPDATA%\Clipchan）。库里的 image_path 是相对路径，靠它解析成绝对路径。
-   * ★ 不传时图片记录**诚实回退**为 `send-failed`（读不到原图就不假装贴成功）。
+   * ★ 不传时图片记录**诚实回退**为 `write-failed`（读不到原图就不假装贴成功）。
    */
   dataDir?: string;
   /** 读原图字节，默认 `node:fs` 的 `readFileSync`（测试注入用）。 */
@@ -97,6 +97,10 @@ export interface PasteServiceDeps {
 const COPY_ONLY: PasteResult = { ok: false, reason: 'no-target' };
 /** 助手注入失败（不可用 / 重启后仍失败 / 编排意外）：诚实回退为「已复制，但自动粘贴失败，请按 Ctrl+V」。 */
 const SEND_FAILED: PasteResult = { ok: false, reason: 'send-failed' };
+/** 剪贴板写入未执行或失败，不能声称内容已经复制。 */
+const WRITE_FAILED: PasteResult = { ok: false, reason: 'write-failed' };
+/** 当前平台/写入器不支持该记录格式。 */
+const UNSUPPORTED: PasteResult = { ok: false, reason: 'unsupported' };
 /** 记录还在，但内容 / 文件路径已经丢了：不能报成「已复制」（那不是复制成功，是数据缺失）。 */
 const MISSING: PasteResult = { ok: false, reason: 'missing' };
 
@@ -132,13 +136,13 @@ export class PasteService {
    */
   async pasteItem(id: string): Promise<PasteResult> {
     const itemId = typeof id === 'string' ? id : '';
-    if (itemId.length === 0) return SEND_FAILED;
+    if (itemId.length === 0) return WRITE_FAILED;
 
     // ① 取项（图片行 content 为 NULL、image_path 是相对路径；文件行路径在另一张表）
     const row = this.db.getRow(itemId);
     if (!row) {
-      // 记录已被删除（与界面的一次竞态）：没内容可复制，按「没有可粘贴的目标」回退。
-      return COPY_ONLY;
+      // 记录已被删除（与界面的一次竞态）：没有可写入剪贴板的内容。
+      return MISSING;
     }
 
     // ② 先写剪贴板。writer 内部必须先 suppressNext()，否则自己这一跳会被轮询记成新记录。
@@ -148,7 +152,7 @@ export class PasteService {
     } catch {
       // 剪贴板被别的进程锁住（Electron 的 clipboard.* 会抛）：中止本跳，
       // 不 touch、不消耗目标（旧版 Commit() 的 try/catch 同样是"直接放弃"）。
-      return SEND_FAILED;
+      return WRITE_FAILED;
     }
     // 没写成功（图片读不出来 / 文件路径丢了 / 平台不支持写文件）就别往下走：
     // touch 会把它顶到最前、consume 会把目标窗口用掉，两者都不该在失败时发生。
@@ -167,16 +171,16 @@ export class PasteService {
    */
   async copyItem(id: string): Promise<PasteResult> {
     const itemId = typeof id === 'string' ? id : '';
-    if (itemId.length === 0) return SEND_FAILED;
+    if (itemId.length === 0) return WRITE_FAILED;
 
     const row = this.db.getRow(itemId);
-    if (!row) return COPY_ONLY;
+    if (!row) return MISSING;
 
     let wrote: PasteResult;
     try {
       wrote = await this.writeRowToClipboard(row);
     } catch {
-      return SEND_FAILED;
+      return WRITE_FAILED;
     }
     if (!wrote.ok) return wrote;
 
@@ -196,23 +200,25 @@ export class PasteService {
    */
   async pastePlain(id: string): Promise<PasteResult> {
     const itemId = typeof id === 'string' ? id : '';
-    if (itemId.length === 0) return SEND_FAILED;
+    if (itemId.length === 0) return WRITE_FAILED;
 
     const row = this.db.getRow(itemId);
-    if (!row) return COPY_ONLY;
+    if (!row) return MISSING;
 
     try {
       if (row.kind === 'image') {
         const wrote = await this.writeRowToClipboard(row);
         if (!wrote.ok) return wrote;
+      } else if (row.kind === 'files') {
+        return UNSUPPORTED;
       } else {
         const text = this.db.getText(itemId);
-        // 空文本 / 文件行（没有可当文本的内容）→ 明确报缺失，不把空串塞进剪贴板。
+        // 空文本 → 明确报缺失，不把空串塞进剪贴板。
         if (text.length === 0) return MISSING;
         this.writer.writeText(text);
       }
     } catch {
-      return SEND_FAILED;
+      return WRITE_FAILED;
     }
 
     return this.pasteInto([itemId]);
@@ -221,7 +227,7 @@ export class PasteService {
   /**
    * 批量粘贴：把多条记录按**入参顺序**用换行拼成一段再贴出去。
    *
-   * ★ 图片行被**故意跳过**：图片字节没法拼进一段文本，跳过是语义而不是 bug
+   * ★ 图片和文件行被**故意跳过**：二者都不是可拼接的文本，跳过是语义而不是 bug
    *   （界面应据此提示「已跳过 N 张图片」，不要当成失败）。
    * ★ 拼接结果按 `TEXT_LIMIT` 截断并保留头部：超长文本写进剪贴板会让接收方卡死。
    */
@@ -236,8 +242,8 @@ export class PasteService {
       if (id.length === 0) continue;
       const row = this.db.getRow(id);
       if (!row) continue;
-      // 图片没法拼进文本：跳过（见方法头注释）。
-      if (row.kind === 'image') continue;
+      // 图片和文件没法拼进文本：跳过（见方法头注释）。
+      if (row.kind === 'image' || row.kind === 'files') continue;
       const text = this.db.getText(id);
       if (text.length === 0) continue;
       parts.push(text);
@@ -251,7 +257,7 @@ export class PasteService {
     try {
       this.writer.writeText(body);
     } catch {
-      return SEND_FAILED;
+      return WRITE_FAILED;
     }
 
     // 参与拼接的行才 touch：被跳过 / 拼完为空的那些不该被顶到最前。
@@ -267,14 +273,14 @@ export class PasteService {
    */
   async pasteText(text: string): Promise<PasteResult> {
     const body = typeof text === 'string' ? text : '';
-    if (body.length === 0) return SEND_FAILED;
+    if (body.length === 0) return WRITE_FAILED;
 
     // ② 先写剪贴板（writer 内部会先 suppressNext()，否则自己这一跳会被轮询记成新记录）
     try {
       this.writer.writeText(body);
     } catch {
       // 剪贴板被别的进程锁住：中止本跳，不消耗目标。
-      return SEND_FAILED;
+      return WRITE_FAILED;
     }
 
     // ③ 跳过：这段文本不是库里的记录，没有 touched/seq 要刷新。
@@ -288,14 +294,14 @@ export class PasteService {
    * "文件分支只改了一处、另一处还在写文本"的漏改（旧代码里图片分支就是复制两份的）。
    *
    * 返回值语义：`{ok:true}` 表示内容已经进了剪贴板；否则就是这次写失败的诚实原因。
-   * ★ 本方法会抛 —— 调用方负责把 writer 的异常压成 `send-failed`。
+   * ★ 本方法会抛 —— 调用方负责把 writer 的异常压成 `write-failed`。
    */
   private async writeRowToClipboard(row: ItemRow): Promise<PasteResult> {
     if (row.kind === 'image') {
       const rel = row.image_path;
-      if (!rel || this.dataDir.length === 0) return SEND_FAILED;
+      if (!rel || this.dataDir.length === 0) return WRITE_FAILED;
       const bytes = this.readImage(imageAbs(this.dataDir, rel));
-      if (!bytes || bytes.length === 0) return SEND_FAILED;
+      if (!bytes || bytes.length === 0) return WRITE_FAILED;
       this.writer.writeImage(bytes);
       return { ok: true };
     }
@@ -306,15 +312,15 @@ export class PasteService {
       if (paths.length === 0) return MISSING;
       // 平台没有写 CF_HDROP 的能力（手机端 / 老平台）：诚实说没有可粘贴的目标。
       // ★ 写完再 writeText 会把文件格式清掉，所以这里绝不补文本。
-      if (!this.writer.writeFiles) return COPY_ONLY;
+      if (!this.writer.writeFiles) return UNSUPPORTED;
       const wrote = await this.writer.writeFiles(paths);
       // 明确回 false 才算失败；老 writer 返回 void（undefined）按"尽力写了"处理。
-      if (wrote === false) return SEND_FAILED;
+      if (wrote === false) return WRITE_FAILED;
       return { ok: true };
     }
 
     const text = row.content ?? '';
-    if (text.length === 0) return SEND_FAILED;
+    if (text.length === 0) return WRITE_FAILED;
     // 富文本：库里存了 html 且 writer 支持才走 writeRich（它同时写 text/plain，
     // 所以贴到记事本里也不会变成一坨 HTML 源码）。
     const html = this.db.getRichHtml(row.id);

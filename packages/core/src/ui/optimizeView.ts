@@ -1,3 +1,5 @@
+import type { AiProvider } from '../types';
+import type { KeyEventLike } from './keymap';
 import type { ToastTone } from './toastText';
 
 /**
@@ -16,6 +18,65 @@ export const OPTIMIZE_MODES: OptimizeMode[] = [
   { key: 'user', label: '用户提示词' },
   { key: 'system', label: '系统提示词' },
 ];
+
+export type OptimizeThinking = 'standard' | 'poteto';
+
+export interface OptimizeThinkingOption {
+  key: OptimizeThinking;
+  label: string;
+}
+
+/** 思维透镜选项：默认启用土豆姐（Poteto / pstack）思维。 */
+export const OPTIMIZE_THINKINGS: OptimizeThinkingOption[] = [
+  { key: 'poteto', label: '土豆姐思维' },
+  { key: 'standard', label: '标准' },
+];
+
+export const DEFAULT_THINKING: OptimizeThinking = 'poteto';
+
+/** 只展示实际主机名，地址中的用户信息、端口、路径、参数和片段都不进界面。 */
+export function providerEndpointHost(baseUrl: string | null | undefined): string {
+  const invalid = '服务地址无效，请检查配置';
+  const url = baseUrl?.trim() ?? '';
+  // URL 会把 https:///path 纠正为带主机的地址，不能把路径误当作主机展示。
+  if (!/^https?:\/\/[^/?#\s]/i.test(url) || /[\\\r\n\t]/.test(url)) return invalid;
+  try {
+    return new URL(url).hostname || invalid;
+  } catch {
+    return invalid;
+  }
+}
+
+export function providerRecipient(provider: Pick<AiProvider, 'name' | 'model' | 'baseUrl'>): string {
+  return [provider.name, provider.model, providerEndpointHost(provider.baseUrl)].join(' · ');
+}
+
+export interface OptimizeRunContext {
+  text: string;
+  hasModel: boolean;
+  hasScene: boolean;
+  historyOpen: boolean;
+  loading: boolean;
+}
+
+/** 按钮、重试和原文框快捷键共用同一套提交条件。 */
+export function canRunOptimize(ctx: OptimizeRunContext): boolean {
+  return !ctx.loading && !ctx.historyOpen && ctx.hasModel && ctx.hasScene && ctx.text.trim() !== '';
+}
+
+export function shouldSubmitOptimizeHotkey(event: KeyEventLike, ctx: OptimizeRunContext): boolean {
+  return (
+    event.key === 'Enter' &&
+    event.ctrlKey === true &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.repeat &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    canRunOptimize(ctx)
+  );
+}
 
 /**
  * 模型没按约定格式返回时，引擎会把全文直接采用并置 degraded。
@@ -82,6 +143,14 @@ export function beginStream(requestId: string): OptimizeStream {
   return { requestId, text: '' };
 }
 
+/** React 提交 loading 前也可能再次触发 run，先同步占用在途请求。 */
+export function tryBeginOptimize(activeRequest: { current: string | null }): OptimizeStream | null {
+  if (activeRequest.current !== null) return null;
+  const stream = beginStream(newRequestId());
+  activeRequest.current = stream.requestId;
+  return stream;
+}
+
 /**
  * requestId 形状校验：非空字符串且不含空白字符。
  * 增量是跨进程投影过来的，形状不对（空串 / 缺字段 / 非字符串）就当过期数据丢弃，
@@ -118,6 +187,7 @@ export interface OptimizeDraft {
   source: string;
   sceneId: string;
   mode: 'user' | 'system';
+  thinking?: OptimizeThinking;
   providerId: string;
   /** 「原文」框里用户改过的内容（可能与 source 不同）。 */
   input: string;
@@ -126,7 +196,8 @@ export interface OptimizeDraft {
   notes: string[];
 }
 
-let draft: OptimizeDraft | null = null;
+// 仅在会话内保留当前与可手动切回的上一份。打开设置等临时切页不应吞掉恢复入口。
+let draft: { current: OptimizeDraft; previous: OptimizeDraft | null } | null = null;
 
 /**
  * 入参是组件状态，形状不对（非对象 / 字段类型不符）就整份忽略：
@@ -139,6 +210,11 @@ function sanitizeDraft(raw: unknown): OptimizeDraft | null {
   if (typeof source !== 'string' || typeof sceneId !== 'string' || typeof providerId !== 'string') return null;
   if (typeof input !== 'string' || typeof output !== 'string') return null;
   if (mode !== 'user' && mode !== 'system') return null;
+  let thinking: OptimizeThinking | undefined;
+  if ('thinking' in value && value.thinking !== undefined) {
+    if (value.thinking !== 'standard' && value.thinking !== 'poteto') return null;
+    thinking = value.thinking;
+  }
   const notesValue = value.notes;
   if (!Array.isArray(notesValue)) return null;
   const notes: string[] = [];
@@ -146,22 +222,44 @@ function sanitizeDraft(raw: unknown): OptimizeDraft | null {
     if (typeof note !== 'string') return null;
     notes.push(note);
   }
-  return { source, sceneId, mode, providerId, input, output, notes };
+  return {
+    source,
+    sceneId,
+    mode,
+    ...(thinking === undefined ? {} : { thinking }),
+    providerId,
+    input,
+    output,
+    notes,
+  };
 }
 
 /** 存草稿：脏入参被忽略（已有草稿保持不变）。 */
-export function saveDraft(d: OptimizeDraft): void {
+export function saveDraft(d: OptimizeDraft, previous?: OptimizeDraft | null): void {
   const clean = sanitizeDraft(d);
   if (clean === null) return;
-  draft = clean;
+  draft = { current: clean, previous: sanitizeDraft(previous) };
 }
 
 /** 取出并清空：草稿只恢复一次，免得下次挂载把更旧的内容又盖回来。 */
 export function takeDraft(): OptimizeDraft | null {
-  const current = draft;
+  const current = draft?.current ?? null;
   draft = null;
   if (current === null) return null;
   return { ...current, notes: [...current.notes] };
+}
+
+/** 侧栏空来源或同一条记录可直接续写，另一条记录的草稿只能由用户主动恢复。 */
+export function takeDraftForSource(source: string): {
+  restored: OptimizeDraft | null;
+  previous: OptimizeDraft | null;
+} {
+  const previous = draft?.previous ?? null;
+  const saved = takeDraft();
+  if (saved && source !== '' && saved.source !== source) {
+    return { restored: previous?.source === source ? previous : null, previous: saved };
+  }
+  return { restored: saved, previous };
 }
 
 export function clearDraft(): void {

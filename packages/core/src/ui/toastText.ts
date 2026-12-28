@@ -45,9 +45,11 @@ export function pasteToast(result: PasteResult): { text: string; tone: ToastTone
 
 /** 「只复制」的文案：与粘贴区分开，不提示 Ctrl+V（用户要的是复制本身）。 */
 export function copyToast(result: PasteResult): { text: string; tone: ToastTone } {
-  return result.ok
-    ? { text: '已复制到剪贴板', tone: 'ok' }
-    : { text: '复制失败，请重试', tone: 'warn' };
+  if (result.ok) return { text: '已复制到剪贴板', tone: 'ok' };
+  if (result.reason === 'missing' || result.reason === 'write-failed' || result.reason === 'unsupported') {
+    return { text: pasteHintOf(result), tone: 'warn' };
+  }
+  return { text: '复制失败，请重试', tone: 'warn' };
 }
 
 /** 拼接结果 → 提示文案。count 为选中条数，skippedImages 为被跳过的图片条数。 */
@@ -88,6 +90,16 @@ export function mergeSeparatorLabel(sep: string): string {
 /** 删除后的提示文案：条数 + 3 秒内可撤销的提示。 */
 export function removeToast(count: number): { text: string; tone: ToastTone } {
   return { text: '已删除 ' + count + ' 条（进回收站）', tone: 'ok' };
+}
+
+/** 清空未收藏针对全部历史，不能用当前筛选的条数估算可恢复数量。 */
+export function clearUnpinnedConfirmText(opts?: { filtered?: boolean; trashLimit?: number }): string {
+  const { filtered, trashLimit = 0 } = opts ?? {};
+  const scope = filtered ? '（不只是当前筛选/搜索结果）' : '';
+  const risk = Number.isInteger(trashLimit) && trashLimit > 0
+    ? `超出回收站上限 ${trashLimit} 条的部分将永久移除，无法全部恢复。`
+    : '';
+  return `将清空全部历史中的未收藏记录${scope}。${risk}再按一次 Ctrl+Delete（3 秒内有效）`;
 }
 
 /**

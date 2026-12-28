@@ -1,4 +1,43 @@
 import type { ClipItemDTO } from '../types';
+import { formatTime } from './util';
+
+const MINUTE_MS = 60_000;
+
+// Date 的有效区间为 Unix 纪元前后各一亿天。校时无需为每条记录额外创建两个 Date。
+function validTimestamp(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= 100_000_000 * 86_400_000;
+}
+
+/** 仅卡片显示近期时间。系统时钟回拨时，未来记录仍显示原本的短日期或时分。 */
+export function formatCardAge(ts: number, now: number = Date.now()): string {
+  if (!validTimestamp(ts) || !validTimestamp(now)) return '时间未知';
+  const elapsed = now - ts;
+  if (elapsed < 0 || elapsed >= 60 * MINUTE_MS) return formatTime(ts, now);
+  if (elapsed < MINUTE_MS) return '刚刚';
+  return Math.floor(elapsed / MINUTE_MS) + ' 分钟前';
+}
+
+// 只有卡片时间子组件订阅。每个窗口共用一个定时器，重新聚焦时补上后台漏掉的更新。
+const clockListeners = new Set<() => void>();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+
+function refreshCardClock() {
+  clockListeners.forEach((notify) => notify());
+}
+
+export function subscribeCardClock(notify: () => void): () => void {
+  if (clockListeners.size === 0) {
+    clockTimer = setInterval(refreshCardClock, MINUTE_MS);
+    window.addEventListener('focus', refreshCardClock);
+  }
+  clockListeners.add(notify);
+  return () => {
+    if (!clockListeners.delete(notify) || clockListeners.size > 0) return;
+    clearInterval(clockTimer);
+    clockTimer = undefined;
+    window.removeEventListener('focus', refreshCardClock);
+  };
+}
 
 /** 时间轴的一个分组：同一天的所有记录。 */
 export interface TimelineGroup {

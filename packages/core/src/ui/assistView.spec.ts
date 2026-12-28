@@ -4,6 +4,8 @@ import {
   ASSIST_ACTION_OPTIONS,
   ASSIST_LANG_OPTIONS,
   assistNeedsLang,
+  assistRunLabel,
+  assistSendNotice,
   assistStatusOf,
   defaultTargetLang,
   degradedHint,
@@ -12,6 +14,48 @@ import {
 } from './assistView';
 
 const ALL_ACTIONS: AssistRequest['action'][] = ['translate', 'summarize', 'rewrite', 'explain', 'extract'];
+
+describe('助手的执行提示', () => {
+  const provider = {
+    name: '测试服务',
+    model: 'sample-model',
+    baseUrl: 'https://user:password@ai.example:9443/private?token=hidden#fragment',
+  };
+
+  it('原文展示截断时仍明确说明发送全文，接收方仅含名称、模型和主机', () => {
+    const source = '示例'.repeat(150) + '尾段';
+    expect(truncateSource(source)).not.toContain('尾段');
+    const notice = assistSendNotice(provider);
+    expect(notice).toContain('完整原文');
+    expect(notice).toContain('预览中省略');
+    expect(notice).toContain('测试服务 · sample-model · ai.example');
+    expect(notice).not.toMatch(/https|user|password|9443|private|token|hidden|fragment/);
+  });
+
+  it('自定义动作和额外要求的实际发送范围互斥', () => {
+    expect(assistSendNotice(provider, { extra: '   ' })).not.toContain('额外要求');
+    expect(assistSendNotice(provider, { extra: '简练些' })).toContain('额外要求');
+    const custom = assistSendNotice(provider, { custom: true, extra: '简练些' });
+    expect(custom).toContain('自定义提示词');
+    expect(custom).not.toContain('额外要求');
+  });
+
+  it('无法解析服务地址时提示检查配置，不回显原始输入', () => {
+    const notice = assistSendNotice({ ...provider, baseUrl: 'bad address?token=hidden' });
+    expect(notice).toContain('检查配置');
+    expect(notice).not.toMatch(/bad|address|hidden|token/);
+  });
+
+  it('没有服务时显示未配置引导', () => {
+    expect(assistSendNotice(undefined)).toBe('还没有配置 AI 服务');
+  });
+
+  it('执行中不暗示可以取消', () => {
+    expect(assistRunLabel(false)).toBe('开始');
+    expect(assistRunLabel(true)).toBe('处理中…');
+    expect(assistRunLabel(true)).not.toContain('停止');
+  });
+});
 
 describe('ASSIST_ACTION_OPTIONS', () => {
   it('顺序固定：翻译 / 总结 / 改写 / 解释 / 提取要点', () => {

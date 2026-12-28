@@ -334,6 +334,7 @@ export function createAi(deps: AiDeps): AiApi {
       const rid = typeof req.requestId === 'string' ? req.requestId : '';
       const ctrl = new AbortController();
       if (rid !== '') inflight.set(rid, ctrl);
+      const thinking = req.thinking === 'standard' || req.thinking === 'poteto' ? req.thinking : undefined;
       try {
         // 场景规则由 buildMetaPrompt 注入，这层只做"取 Key + 选适配器"。
         return await optimize(adapterFor(cfg.protocol), cfg, key, {
@@ -341,6 +342,7 @@ export function createAi(deps: AiDeps): AiApi {
           scene,
           mode: req.mode,
           extra: req.extra,
+          ...(thinking === undefined ? {} : { thinking }),
           signal: ctrl.signal,
           // ★ 增量只带 requestId 与"已可展示"的成品文本：渲染层按 id 配对，过期即丢。
           //   requestId 为空时不接 onPreview：没有配对键的增量发出去只会被界面当过期丢掉。

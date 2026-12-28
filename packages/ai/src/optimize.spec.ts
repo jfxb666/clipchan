@@ -101,4 +101,10 @@ describe('optimize', () => {
     expect(calls[1]?.opts?.timeoutMs).toBe(1234);
     expect(calls[1]?.opts?.signal).toBe(signal);
   });
+
+  it('thinking 透传给 buildMetaPrompt', async () => {
+    const { adapter, calls } = stubAdapter('<optimized>A</optimized><notes>- ok</notes>');
+    await optimize(adapter, CFG, 'k', { text: TEXT, scene: SCENE, mode: 'user', thinking: 'poteto' });
+    expect(calls[0]?.messages).toEqual(buildMetaPrompt({ text: TEXT, scene: SCENE, mode: 'user', thinking: 'poteto' }));
+  });
 });

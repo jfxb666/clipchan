@@ -1,4 +1,5 @@
-import type { AssistRequest, AssistResult } from '../types';
+import type { AiProvider, AssistRequest, AssistResult } from '../types';
+import { providerRecipient } from './optimizeView';
 
 /**
  * AI 助手面板的纯函数与常量（v1.0.0 第 ⑤ 项）。
@@ -63,6 +64,21 @@ export function degradedHint(degraded: boolean): string {
 
 /** 结果区的状态：idle 未跑过 / running 跑着 / done 有结果 / error 出错。 */
 export type AssistStatus = 'idle' | 'running' | 'done' | 'error';
+
+/** 预览可能截断，实际请求始终带完整原文。自定义动作不发送内置动作的额外要求。 */
+export function assistSendNotice(
+  provider: Pick<AiProvider, 'name' | 'model' | 'baseUrl'> | undefined,
+  options: { custom?: boolean; extra?: string } = {},
+): string {
+  if (!provider) return '还没有配置 AI 服务';
+  const addition = options.custom ? '和自定义提示词' : options.extra?.trim() ? '和额外要求' : '';
+  return '将发送完整原文（含预览中省略的内容）' + addition + '至 ' + providerRecipient(provider);
+}
+
+/** 助手没有取消通道，运行中只显示状态。 */
+export function assistRunLabel(running: boolean): string {
+  return running ? '处理中…' : '开始';
+}
 
 /**
  * ★ error 优先于一切（先 trim 后判空）：出错时 result 往往还是 null，

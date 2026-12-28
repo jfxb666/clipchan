@@ -10,7 +10,7 @@
  * 这里只补「渲染成行」和「筛选条文案」这两件界面专属的事。
  */
 
-import type { ClipItemDTO, FolderDTO, TagCountDTO } from '../types';
+import type { ClipItemDTO, FolderDTO, KindFilter, TagCountDTO } from '../types';
 import { canMoveFolder, folderPathOf } from '../logic/organize';
 
 /** 树展开成渲染行（深度优先）。 */
@@ -176,6 +176,49 @@ export function folderMoveTargets(folders: FolderDTO[], movingId: string | null)
   return targets.sort((a, b) => a.label.localeCompare(b.label, 'zh'));
 }
 
+/** 侧栏与搜索框下方共用同一组单选条件。文本包含普通文本、路径与数字。 */
+export const QUICK_FILTER_KINDS = [
+  { key: 'all', label: '全部' },
+  { key: 'favorite', label: '收藏' },
+  { key: 'text-group', label: '文本' },
+  { key: 'link', label: '链接' },
+  { key: 'code', label: '代码' },
+  { key: 'image', label: '图片' },
+  { key: 'files', label: '文件' },
+] as const satisfies readonly { key: KindFilter; label: string }[];
+
+export function activeQuickKind(kind: KindFilter) {
+  return kind === 'text' || kind === 'path' || kind === 'number' ? 'text-group' : kind;
+}
+
+export function quickFilterOptions(kind: KindFilter) {
+  const active = activeQuickKind(kind);
+  return QUICK_FILTER_KINDS.map((option) => ({ ...option, active: option.key === active }));
+}
+
+interface ListFilters {
+  kind: KindFilter;
+  q: string;
+  tagFilter: readonly string[];
+  folderFilter: string | null | undefined;
+}
+
+export function hasOrgFilter({
+  tagFilter,
+  folderFilter,
+}: Pick<ListFilters, 'tagFilter' | 'folderFilter'>): boolean {
+  return tagFilter.length > 0 || folderFilter !== undefined;
+}
+
+export function canClearFilters(filters: ListFilters): boolean {
+  return filters.kind !== 'all' || filters.q.trim() !== '' || hasOrgFilter(filters);
+}
+
+/** 标签按 AND 匹配，换序无需回顶。用对象序列化以区分省略的 folderFilter 和显式 null。 */
+export function filterKey({ kind, q, tagFilter, folderFilter }: ListFilters): string {
+  return JSON.stringify({ kind, q, tagFilter: [...tagFilter].sort(), folderFilter });
+}
+
 /** 列表顶部当前筛选的说明片段。 */
 export interface FilterChip {
   kind: 'tag' | 'folder';
@@ -186,7 +229,7 @@ export interface FilterChip {
 
 /** 列表顶部当前筛选的说明片段；无筛选返回 []。 */
 export function filterChips(
-  tagFilter: string[],
+  tagFilter: readonly string[],
   folderFilter: string | null | undefined,
   folders: FolderDTO[],
 ): FilterChip[] {
@@ -203,6 +246,21 @@ export function filterChips(
     chips.push({ kind: 'folder', label: folderPathLabel(folders, folderFilter), value: folderFilter });
   }
   return chips;
+}
+
+/** 主列表的筛选行、空态与回顶判断共用这份结果。文件夹改名只更新标签文案。 */
+export function filterBarState(filters: ListFilters, folders: FolderDTO[]) {
+  return {
+    chips: filterChips(filters.tagFilter, filters.folderFilter, folders),
+    canClear: canClearFilters(filters),
+    hasOrgFilter: hasOrgFilter(filters),
+    filterKey: filterKey(filters),
+  };
+}
+
+/** 移除已显示的标签，重复触发也不会把已撤销的条件加回来。 */
+export function removeFilterTag(tags: readonly string[], tag: string): string[] {
+  return tags.filter((t) => t !== tag);
 }
 
 /**
@@ -251,7 +309,7 @@ export function countLabel(count: number): string {
 export function toggleTag(tags: string[], tag: string): string[] {
   const list = Array.isArray(tags) ? tags : [];
   if (typeof tag !== 'string' || tag === '') return [...list];
-  return list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag];
+  return list.includes(tag) ? removeFilterTag(list, tag) : [...list, tag];
 }
 
 /** 记录的标签列表（ClipItemDTO.tags 可能 undefined，统一成新数组，别改到 store 里的原数组）。 */

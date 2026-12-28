@@ -1,4 +1,5 @@
 import { ChevronRight, ImageIcon, Star } from 'lucide-react';
+import { useRef, type KeyboardEvent } from 'react';
 import type { ClipItemDTO } from '../types';
 import { SearchBar } from './SearchBar';
 import { TypeBadge } from './TypeBadge';
@@ -27,15 +28,18 @@ function WidgetRow({
   onSelect,
   onPaste,
   onTogglePin,
+  rowRef,
 }: {
   item: ClipItemDTO;
   selected: boolean;
   onSelect: (id: string) => void;
   onPaste: (id: string) => void;
   onTogglePin: (id: string) => void;
+  rowRef?: (element: HTMLDivElement | null) => void;
 }) {
   return (
     <div
+      ref={rowRef}
       onClick={() => onSelect(item.id)}
       onDoubleClick={() => onPaste(item.id)}
       title="单击选中 · 双击粘贴"
@@ -109,11 +113,77 @@ export function WidgetView({
   className?: string;
 }) {
   const visible = visibleWidgetItems(items);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+
+  const selectedVisibleIndex = () => visible.findIndex((item) => selectedIds.includes(item.id));
+  const focusRow = (id: string) => {
+    rowRefs.current.get(id)?.scrollIntoView?.({ block: 'nearest' });
+  };
+
+  const handleSearchArrowDown = () => {
+    const first = visible[0];
+    if (!first) return;
+    if (selectedVisibleIndex() < 0) onSelect(first.id);
+    listRef.current?.focus();
+  };
+
+  const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      target?.isContentEditable === true
+    ) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.activeElement !== listRef.current) return;
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (visible.length === 0) return;
+
+      const currentIndex = selectedVisibleIndex();
+      if (event.key === 'ArrowUp' && currentIndex === 0) {
+        searchRef.current?.focus();
+        return;
+      }
+      const nextIndex =
+        currentIndex < 0
+          ? event.key === 'ArrowDown'
+            ? 0
+            : visible.length - 1
+          : event.key === 'ArrowDown'
+            ? Math.min(visible.length - 1, currentIndex + 1)
+            : Math.max(0, currentIndex - 1);
+      const next = visible[nextIndex];
+      if (!next) return;
+      if (next.id !== visible[currentIndex]?.id) onSelect(next.id);
+      focusRow(next.id);
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      const selected = visible[selectedVisibleIndex()];
+      if (selected) onPaste(selected.id);
+    }
+  };
 
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
       <div className="shrink-0 px-snug pt-snug">
-        <SearchBar value={q} onChange={onSearch} placeholder="搜索…" />
+        <SearchBar
+          ref={searchRef}
+          value={q}
+          onChange={onSearch}
+          onArrowDown={handleSearchArrowDown}
+          placeholder="搜索…"
+        />
       </div>
 
       {/*
@@ -121,7 +191,12 @@ export function WidgetView({
           列表再撑满剩余空间就会重新出现「下面一大片空白」（用户反馈）。
           这里让它按内容高度自然生长，超出窗口时自己滚动。
       */}
-      <div className="cc-scroll min-h-0 overflow-y-auto px-snug py-tight">
+      <div
+        ref={listRef}
+        tabIndex={-1}
+        onKeyDown={handleListKeyDown}
+        className="cc-scroll min-h-0 overflow-y-auto px-snug py-tight outline-none"
+      >
         {visible.length === 0 ? (
           <p className="px-tight py-base text-center text-[11px] text-ink-3">
             {q ? '没有匹配的记录' : '还没有记录'}
@@ -136,6 +211,10 @@ export function WidgetView({
                 onSelect={onSelect}
                 onPaste={onPaste}
                 onTogglePin={onTogglePin}
+                rowRef={(element) => {
+                  if (element) rowRefs.current.set(item.id, element);
+                  else rowRefs.current.delete(item.id);
+                }}
               />
             ))}
           </div>

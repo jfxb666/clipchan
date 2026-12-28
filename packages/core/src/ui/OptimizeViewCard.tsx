@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { History, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AiProvider,
@@ -11,19 +11,24 @@ import type {
 import type { ToastTone } from './toastText';
 import { aiErrorMessage } from './aiProviderForm';
 import {
+  DEFAULT_THINKING,
   OPTIMIZE_MODES,
-  beginStream,
+  OPTIMIZE_THINKINGS,
+  canRunOptimize,
   copyFailedToast,
   copiedToast,
   degradedHint,
   endStream,
   mergeDelta,
-  newRequestId,
+  providerRecipient,
   saveDraft,
+  shouldSubmitOptimizeHotkey,
   stoppedToast,
   takeDraft,
+  takeDraftForSource,
+  tryBeginOptimize,
 } from './optimizeView';
-import type { OptimizeDraft } from './optimizeView';
+import type { OptimizeDraft, OptimizeThinking } from './optimizeView';
 import { emptyHistoryHint, historySceneLabel, historyTimeLabel, truncateForList } from './optimizeHistory';
 import { pasteToast } from './toastText';
 import { cn } from './util';
@@ -82,11 +87,11 @@ export interface OptimizeViewProps {
 }
 
 const SELECT_CLASS =
-  'max-w-[190px] shrink-0 rounded-input border border-line bg-surface px-snug py-[4px] text-[11px] text-ink outline-none focus:border-primary';
+  'min-h-8 max-w-[190px] shrink-0 rounded-input border border-line bg-surface px-snug py-[4px] text-[12px] text-ink focus:border-primary';
 const GHOST_BUTTON_CLASS =
-  'rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60';
+  'min-h-8 rounded-button border border-line px-snug py-[4px] text-[12px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60';
 const PRIMARY_BUTTON_CLASS =
-  'flex items-center gap-[4px] rounded-button bg-primary px-snug py-[4px] text-[11px] text-on-primary hover:opacity-90 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-60';
+  'flex min-h-8 items-center gap-[4px] rounded-button bg-primary px-snug py-[4px] text-[12px] text-on-primary enabled:hover:opacity-90 enabled:active:opacity-80 disabled:cursor-not-allowed disabled:bg-primary-soft disabled:text-ink-2';
 
 /** 右栏 loading 期间的骨架块。 */
 function Skeleton() {
@@ -107,13 +112,51 @@ function ModePicker({ value, onChange }: { value: OptimizeRequest['mode']; onCha
         <button
           key={mode.key}
           type="button"
+          aria-pressed={value === mode.key}
           onClick={() => onChange(mode.key)}
           className={cn(
-            'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
+            'min-h-6 rounded-[9px] px-snug py-[3px] text-[12px] transition-colors',
             value === mode.key ? 'bg-surface text-ink shadow-card' : 'text-ink-2 hover:text-ink',
           )}
         >
           {mode.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 思维切换：默认选中土豆姐思维（Poteto / pstack）。 */
+function ThinkingPicker({
+  value,
+  onChange,
+}: {
+  value: OptimizeThinking;
+  onChange: (thinking: OptimizeThinking) => void;
+}) {
+  return (
+    <div
+      className="flex shrink-0 items-center gap-[2px] rounded-button border border-line bg-surface-2 p-[2px]"
+      role="group"
+      aria-label="思维模式"
+    >
+      {OPTIMIZE_THINKINGS.map((option) => (
+        <button
+          key={option.key}
+          type="button"
+          aria-pressed={value === option.key}
+          title={
+            option.key === 'poteto'
+              ? '先深挖根因、做减法、列反例与验证证据，不灌空话'
+              : '按所选场景的常规方法论改写'
+          }
+          onClick={() => onChange(option.key)}
+          className={cn(
+            'min-h-6 rounded-[9px] px-snug py-[3px] text-[12px] transition-colors',
+            value === option.key ? 'bg-surface text-ink shadow-card' : 'text-ink-2 hover:text-ink',
+          )}
+        >
+          {option.label}
         </button>
       ))}
     </div>
@@ -135,34 +178,25 @@ export function OptimizeView({
   onHistoryRemove,
   onHistoryClear,
 }: OptimizeViewProps) {
-  // 切走再回来（App 条件渲染会卸载本组件）：先取回上次的草稿，没有才用传入的原文。
-  // ★ 用 ref 守卫而不是 useState 惰性初始化：StrictMode 下渲染函数会跑两遍，
-  //   而 takeDraft 取过就清空了，第二遍会拿到 null 把草稿丢掉。
-  const restoredRef = useRef<OptimizeDraft | null | undefined>(undefined);
-  if (restoredRef.current === undefined) restoredRef.current = takeDraft();
-  const restored = restoredRef.current;
+  const openedSource = useRef<string | null>(null);
+  const [draftSource, setDraftSource] = useState<string | null>(null);
+  const [previousDraft, setPreviousDraft] = useState<OptimizeDraft | null>(null);
   const [scenes, setScenes] = useState<OptimizeScene[]>([]);
-  const [sceneId, setSceneId] = useState(restored?.sceneId ?? '');
+  const [sceneId, setSceneId] = useState('');
   const [sceneFailed, setSceneFailed] = useState(false);
-  const [mode, setMode] = useState<OptimizeRequest['mode']>(restored?.mode ?? 'user');
-  const [providerId, setProviderId] = useState(() =>
-    restored !== null && providers.some((p) => p.id === restored.providerId)
-      ? restored.providerId
-      : (providers[0]?.id ?? ''),
-  );
-  // ★ 恢复时以草稿为准：用户没写完的原文不该被传入的 source 覆盖。
-  const [text, setText] = useState(restored?.input ?? source);
+  const [mode, setMode] = useState<OptimizeRequest['mode']>('user');
+  const [thinking, setThinking] = useState<OptimizeThinking>(DEFAULT_THINKING);
+  const [providerId, setProviderId] = useState(providers[0]?.id ?? '');
+  const [text, setText] = useState(source);
   const [result, setResult] = useState<OptimizeResult | null>(null);
   /** 优化后的文本：流式期间是增量预览（只读），结束后是最终结果（可改后再复制）。 */
-  const [output, setOutput] = useState(restored?.output ?? '');
+  const [output, setOutput] = useState('');
   /** 结果提示：独立于 result 存活（那个对象只活在一次请求里，草稿恢复时已经没有它了）。 */
-  const [notes, setNotes] = useState<string[]>(restored?.output ? restored.notes : []);
+  const [notes, setNotes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   /** 在途请求的 requestId：只认它的增量，过期请求的 delta 一律丢弃。 */
   const activeRequest = useRef<string | null>(null);
-  /** 草稿挂靠的原文：跟着当前记录走，切到别的记录时才换。 */
-  const draftSource = useRef(restored?.source ?? source);
   /** 历史抽屉：只在调用方给了 onHistory 时才可能打开（按钮也不渲染）。 */
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<OptimizeHistoryEntry[]>([]);
@@ -205,45 +239,71 @@ export function OptimizeView({
     });
   }, [onOptimizeDelta]);
 
-  // 换一条记录重新打开面板：原文与上一次的输出一起换掉（不留旧结果），
-  // 在途请求一并作废（它的增量与结果都不该落到新记录上）。
-  // ★ 挂载那次跳过：此时文本来自草稿（或本来就是 source），再覆盖一次就把草稿冲掉了。
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    if (!mountedRef.current) {
-      mountedRef.current = true;
-      return;
-    }
+  function showDraft(draft: OptimizeDraft | null): void {
     activeRequest.current = null;
-    draftSource.current = source;
-    setText(source);
+    setDraftSource(draft?.source ?? source);
+    setText(draft?.input ?? source);
+    setOutput(draft?.output ?? '');
+    setNotes(draft?.output ? draft.notes : []);
+    setMode(draft?.mode ?? 'user');
+    setThinking(draft?.thinking ?? DEFAULT_THINKING);
+    setProviderId(providers.find((p) => p.id === draft?.providerId)?.id ?? providers[0]?.id ?? '');
+    setSceneId(
+      draft && (!scenes.length || scenes.some((s) => s.id === draft.sceneId))
+        ? draft.sceneId
+        : (scenes[0]?.id ?? ''),
+    );
     setResult(null);
-    setOutput('');
-    setNotes([]);
     setError(null);
     setLoading(false);
+    setHistoryOpen(false);
+    setHistoryConfirming(false);
+  }
+
+  // 提交后、显示前才消费草稿。StrictMode 重放或模型列表刷新都不能再次覆盖正在编辑的内容。
+  useLayoutEffect(() => {
+    if (openedSource.current === source) return;
+    openedSource.current = source;
+    const { restored, previous } = takeDraftForSource(source);
+    setPreviousDraft(previous);
+    showDraft(restored);
   }, [source]);
 
-  // 切走就丢的状态全部落进草稿：输入、场景、模式、模型、已生成结果与提示。
-  useEffect(() => {
-    saveDraft({ source: draftSource.current, sceneId, mode, providerId, input: text, output, notes });
-  }, [sceneId, mode, providerId, text, output, notes]);
+  // 切走就丢的状态全部落进草稿：输入、场景、模式、思维、模型、已生成结果与提示。
+  useLayoutEffect(() => {
+    if (draftSource === null) return;
+    saveDraft({ source: draftSource, sceneId, mode, thinking, providerId, input: text, output, notes }, previousDraft);
+  }, [draftSource, sceneId, mode, thinking, providerId, text, output, notes, previousDraft]);
+
+  function restorePreviousDraft(): void {
+    if (!previousDraft || historyOpen || activeRequest.current !== null) return;
+    // 交换草稿，允许用户找回恢复操作之前的输入，不会自动发起请求。
+    setPreviousDraft(takeDraft());
+    showDraft(previousDraft);
+  }
 
   const degraded = result ? degradedHint(result.degraded) : null;
-  const canRun = !loading && providerId !== '' && sceneId !== '' && text.trim().length > 0;
+  const provider = providers.find((p) => p.id === providerId);
+  const runContext = {
+    text,
+    loading,
+    historyOpen,
+    hasModel: Boolean(provider?.id && provider.model?.trim()),
+    hasScene: sceneId !== '' && scenes.some((s) => s.id === sceneId),
+  };
+  const canRun = canRunOptimize(runContext);
 
   async function run(): Promise<void> {
     if (!canRun) return;
-    // 本轮请求的 requestId：清空上一次的预览，之后只认这个 id 的流式增量。
-    const stream = beginStream(newRequestId());
-    activeRequest.current = stream.requestId;
+    const stream = tryBeginOptimize(activeRequest);
+    if (!stream) return;
     setOutput(stream.text);
     setResult(null);
     setNotes([]);
     setError(null);
     setLoading(true);
     try {
-      const res = await onOptimize({ providerId, text, sceneId, mode, requestId: stream.requestId });
+      const res = await onOptimize({ providerId, text, sceneId, mode, thinking, requestId: stream.requestId });
       if (activeRequest.current !== stream.requestId) return; // 途中换了记录 / 已被停止：这次结果作废
       setResult(res);
       setOutput(res.optimized);
@@ -328,6 +388,7 @@ export function OptimizeView({
 
   /** 点一条历史：原文 / 结果 / 场景 / 模式一起还原，再把上一次请求的残留清掉。 */
   function applyHistory(entry: OptimizeHistoryEntry): void {
+    setDraftSource(entry.source);
     setText(entry.source);
     setOutput(entry.output);
     setSceneId(entry.sceneId);
@@ -380,8 +441,11 @@ export function OptimizeView({
 
         <ModePicker value={mode} onChange={setMode} />
 
+        <ThinkingPicker value={thinking} onChange={setThinking} />
+
         <select
           value={providerId}
+          disabled={loading}
           onChange={(event) => setProviderId(event.target.value)}
           className={SELECT_CLASS}
           aria-label="优化模型"
@@ -394,7 +458,13 @@ export function OptimizeView({
           ))}
         </select>
 
-        <button type="button" className={PRIMARY_BUTTON_CLASS} disabled={!canRun} onClick={() => void run()}>
+        <button
+          type="button"
+          className={PRIMARY_BUTTON_CLASS}
+          disabled={!canRun}
+          aria-describedby={provider ? 'optimize-send-notice' : undefined}
+          onClick={() => void run()}
+        >
           <Sparkles size={13} aria-hidden />
           {loading ? '优化中…' : '优化'}
         </button>
@@ -404,11 +474,17 @@ export function OptimizeView({
             停止
           </button>
         ) : null}
-        {sceneFailed ? <span className="text-[11px] text-danger">场景加载失败，重开面板再试</span> : null}
+        {sceneFailed ? <span role="alert" className="text-[12px] text-danger">场景加载失败，重开面板再试</span> : null}
       </div>
 
+      {provider ? (
+        <p id="optimize-send-notice" className="cc-scroll max-h-16 shrink-0 overflow-y-auto break-all border-b border-line bg-surface-2 px-base py-micro text-[12px] text-ink-2">
+          将发送当前原文至 <strong className="font-semibold text-ink">{providerRecipient(provider)}</strong>
+        </p>
+      ) : null}
+
       {degraded ? (
-        <p className="shrink-0 border-b border-line bg-accent-soft px-base py-tight text-[11px] leading-[1.6] text-accent">
+        <p role="status" className="shrink-0 border-b border-line bg-accent-soft px-base py-tight text-[12px] leading-[1.6] text-danger">
           {degraded}
         </p>
       ) : null}
@@ -422,18 +498,39 @@ export function OptimizeView({
         </div>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-2 gap-snug px-base py-snug">
-          <label className="flex min-h-0 flex-col gap-tight">
-            <span className="text-[12px] font-semibold text-ink">原文</span>
+          <div className="flex min-h-0 flex-col gap-tight">
+            <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-tight">
+              <span className="text-[12px] font-semibold text-ink">原文</span>
+              <span className="text-[12px] text-ink-2">Ctrl+Enter 优化</span>
+              {previousDraft ? (
+                <button type="button" className={GHOST_BUTTON_CLASS} disabled={loading || historyOpen} onClick={restorePreviousDraft}>
+                  恢复上份草稿
+                </button>
+              ) : null}
+            </div>
             <textarea
+              aria-label="原文"
+              aria-keyshortcuts="Control+Enter"
+              aria-describedby={provider ? 'optimize-send-notice' : undefined}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder="要优化的提示词，可直接改或清空重输"
-              className="cc-scroll min-h-0 flex-1 resize-none rounded-input border border-line bg-surface px-snug py-tight text-[12px] leading-[1.7] text-ink outline-none placeholder:text-ink-3 focus:border-primary"
+              onKeyDown={(event) => {
+                if (!shouldSubmitOptimizeHotkey(event.nativeEvent, runContext)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                void run();
+              }}
+              placeholder={
+                thinking === 'poteto' || sceneId === 'poteto'
+                  ? '要优化的需求或报错（土豆姐思维会先挖根因、做减法、补反例与验证证据）'
+                  : '要优化的提示词，可直接改或清空重输'
+              }
+              className="cc-scroll min-h-0 flex-1 resize-none rounded-input border border-line bg-surface px-snug py-tight text-[12px] leading-[1.7] text-ink placeholder:text-ink-3 focus:border-primary"
             />
-          </label>
+          </div>
 
           <div className="relative flex min-h-0 flex-col gap-tight">
-            <div className="flex shrink-0 items-center justify-between gap-snug">
+            <div className="flex min-h-8 shrink-0 items-center justify-between gap-snug">
               <span className="text-[12px] font-semibold text-ink">优化后</span>
               {/* 只有调用方接了历史回调才出现：旧调用方看到一个点不开的按钮比看不到更糟。 */}
               {onHistory !== undefined ? (
@@ -441,6 +538,7 @@ export function OptimizeView({
                   type="button"
                   className={cn(GHOST_BUTTON_CLASS, 'flex items-center gap-[4px]')}
                   aria-expanded={historyOpen}
+                  disabled={loading}
                   onClick={toggleHistory}
                 >
                   <History size={12} aria-hidden />
@@ -449,12 +547,12 @@ export function OptimizeView({
               ) : null}
             </div>
             {loading ? (
-              <span className="shrink-0 text-[11px] text-ink-3">优化中：内容会实时显示在下面，结束后可直接修改</span>
+              <span role="status" className="shrink-0 text-[12px] text-ink-2">优化中，结束后可直接修改结果</span>
             ) : null}
             {error !== null ? (
               <div className="cc-scroll flex min-h-0 flex-1 flex-col gap-snug overflow-y-auto rounded-input border border-line bg-surface px-snug py-tight">
-                <p className="text-[11px] leading-[1.6] text-danger">{error}</p>
-                <button type="button" className={GHOST_BUTTON_CLASS} onClick={() => void run()}>
+                <p role="alert" className="text-[12px] leading-[1.6] text-danger">{error}</p>
+                <button type="button" className={GHOST_BUTTON_CLASS} disabled={!canRun} onClick={() => void run()}>
                   重试
                 </button>
               </div>
@@ -465,11 +563,12 @@ export function OptimizeView({
             ) : (
               /* ★ 从只读 <p> 改成 textarea：生成完可以直接改，改完再复制/直接粘贴。 */
               <textarea
+                aria-label="优化后"
                 value={output}
                 readOnly={loading}
                 onChange={(event) => setOutput(event.target.value)}
                 placeholder="选好场景与模式，点「优化」生成；生成后可以在这里直接修改再复制。"
-                className="cc-scroll min-h-0 flex-1 resize-none rounded-input border border-line bg-surface px-snug py-tight text-[12px] leading-[1.7] text-ink outline-none placeholder:text-ink-3 focus:border-primary"
+                className="cc-scroll min-h-0 flex-1 resize-none rounded-input border border-line bg-surface px-snug py-tight text-[12px] leading-[1.7] text-ink placeholder:text-ink-3 focus:border-primary"
               />
             )}
 
@@ -482,7 +581,7 @@ export function OptimizeView({
                     type="button"
                     title="关闭"
                     onClick={toggleHistory}
-                    className="shrink-0 rounded-full p-micro text-ink-3 transition-colors hover:text-accent"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:text-ink"
                   >
                     <X size={13} aria-hidden />
                   </button>
@@ -516,7 +615,7 @@ export function OptimizeView({
                               type="button"
                               title="删除这条历史"
                               onClick={() => void removeHistory(entry.id)}
-                              className="mt-[3px] shrink-0 rounded-full p-micro text-ink-3 transition-colors hover:text-danger"
+                              className="mt-[3px] flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:text-danger"
                             >
                               <Trash2 size={12} aria-hidden />
                             </button>
@@ -531,10 +630,10 @@ export function OptimizeView({
                   <div className="flex shrink-0 items-center justify-end gap-snug border-t border-line px-snug py-tight">
                     {historyConfirming ? (
                       <>
-                        <span className="text-[10px] text-ink-3">清空后不可恢复</span>
+                        <span className="text-[12px] text-danger">清空后不可恢复</span>
                         <button
                           type="button"
-                          className="rounded-button px-snug py-[3px] text-[11px] text-danger hover:bg-surface-2"
+                          className="min-h-8 rounded-button px-snug py-[3px] text-[12px] text-danger hover:bg-surface-2"
                           onClick={() => void clearHistory()}
                         >
                           确认清空

@@ -39,4 +39,14 @@ describe('pasteHintOf', () => {
     expect(hint).not.toContain('Ctrl+V');
     expect(hint).toContain('丢失');
   });
+
+  it('写入失败与不支持格式都不声称已复制', () => {
+    expect(pasteHintOf({ ok: false, reason: 'write-failed' })).toBe('复制未完成，请重试');
+    expect(pasteHintOf({ ok: false, reason: 'unsupported' })).toBe('当前环境不支持复制这种记录格式');
+    for (const reason of ['write-failed', 'unsupported'] as const) {
+      const hint = pasteHintOf({ ok: false, reason });
+      expect(hint).not.toContain('已复制');
+      expect(hint).not.toContain('Ctrl+V');
+    }
+  });
 });

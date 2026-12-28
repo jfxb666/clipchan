@@ -15,16 +15,20 @@ export interface FirstRunTip {
 /**
  * 什么时候显示首次使用引导。
  *
- * - 有搜索词 → 不显示：用户已经在找东西，再塞三条教程只会挡路。
+ * - 有搜索词、标签或文件夹筛选 → 不显示。筛选结果为零时无法推断整个库为空。
  * - 库里已经有记录 → 不显示：那说明用户早就上手了。
- * - 只在 kind === 'all' 时显示：其它分组（文本/图片/收藏…）有自己的空状态文案，
- *   在「收藏还是空的」下面再叠三条全局教程会很吵，而且那时用户已经会用基本操作了。
+ * - 只在 kind === 'all' 时显示，其它分组为空并不能说明用户从未复制过内容。
  *
  * q 按 trim 后判断，与 badges.ts 的 emptyHintOf 一致：只打了几个空格等同于没搜索，
  * 那时空状态显示的就是「口袋还是空的」，教程理应跟着出现。
  */
-export function shouldShowFirstRun(kind: KindFilter, q: string, hasAnyItems: boolean): boolean {
-  if (q.trim() !== '') return false;
+export function shouldShowFirstRun(
+  kind: KindFilter,
+  q: string,
+  hasAnyItems: boolean,
+  hasOrgFilter = false,
+): boolean {
+  if (hasOrgFilter || q.trim() !== '') return false;
   if (hasAnyItems) return false;
   return kind === 'all';
 }

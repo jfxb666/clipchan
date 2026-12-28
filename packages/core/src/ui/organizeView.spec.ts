@@ -8,13 +8,19 @@
 import { describe, expect, it } from 'vitest';
 import type { ClipItemDTO, FolderDTO, TagCountDTO } from '../types';
 import {
+  QUICK_FILTER_KINDS,
+  canClearFilters,
   countLabel,
+  filterBarState,
   filterChips,
+  filterKey,
   folderMoveTargets,
   folderPathLabel,
   folderRows,
   isOrganizeEmpty,
   itemTagsOf,
+  quickFilterOptions,
+  removeFilterTag,
   tagCandidates,
   toggleTag,
 } from './organizeView';
@@ -246,6 +252,82 @@ describe('folderMoveTargets', () => {
 
   it('空文件夹列表返回空', () => {
     expect(folderMoveTargets([], 'a')).toEqual([]);
+  });
+});
+
+describe('主列表筛选', () => {
+  const initial = { kind: 'all', q: '', tagFilter: [], folderFilter: undefined } as const;
+
+  it('固定七类的键、顺序和文案，每个键只出现一次', () => {
+    expect(QUICK_FILTER_KINDS.map(({ key, label }) => [key, label])).toEqual([
+      ['all', '全部'], ['favorite', '收藏'], ['text-group', '文本'], ['link', '链接'],
+      ['code', '代码'], ['image', '图片'], ['files', '文件'],
+    ]);
+    expect(new Set(QUICK_FILTER_KINDS.map(({ key }) => key)).size).toBe(7);
+  });
+
+  it.each(QUICK_FILTER_KINDS)('选中 $label 时只有对应按钮激活', ({ key }) => {
+    const active = quickFilterOptions(key).filter((option) => option.active);
+    expect(active.map((option) => option.key)).toEqual([key]);
+  });
+
+  it.each(['text', 'path', 'number'] as const)('%s 归入文本按钮', (kind) => {
+    expect(quickFilterOptions(kind).filter((option) => option.active)).toEqual([
+      { key: 'text-group', label: '文本', active: true },
+    ]);
+  });
+
+  it('不限、未归类和具体文件夹有不同标识，后两者都可单独清除', () => {
+    const folders = [folder('a', '项目 A', null)];
+    const all = filterBarState(initial, folders);
+    const unfiled = filterBarState({ ...initial, folderFilter: null }, folders);
+    const project = filterBarState({ ...initial, folderFilter: 'a' }, folders);
+    expect(new Set([all.filterKey, unfiled.filterKey, project.filterKey]).size).toBe(3);
+    expect(all).toMatchObject({ hasOrgFilter: false, canClear: false, chips: [] });
+    expect(unfiled).toMatchObject({
+      hasOrgFilter: true, canClear: true, chips: [{ kind: 'folder', value: '', label: '未归类' }],
+    });
+    expect(project).toMatchObject({
+      hasOrgFilter: true, canClear: true, chips: [{ kind: 'folder', value: 'a', label: '项目 A' }],
+    });
+  });
+
+  it('标识只依赖查询条件，标签换序、数组重建、文件夹改名不影响回顶', () => {
+    const filters = { ...initial, tagFilter: ['b', 'a'], folderFilter: 'f' };
+    const before = filterBarState(filters, [folder('f', '旧名', null)]);
+    const after = filterBarState({ ...filters, tagFilter: ['a', 'b'] }, [folder('f', '新名', null)]);
+    expect(before.filterKey).toBe(after.filterKey);
+    expect(before.chips.map((chip) => chip.label)).toEqual(['b', 'a', '旧名']);
+    expect(after.chips.at(-1)?.label).toBe('新名');
+    expect(filters.tagFilter).toEqual(['b', 'a']);
+    expect(new Set([
+      before.filterKey,
+      filterKey({ ...filters, kind: 'files' }),
+      filterKey({ ...filters, q: '设计' }),
+      filterKey({ ...filters, tagFilter: ['a,b'] }),
+      filterKey({ ...filters, folderFilter: 'g' }),
+    ]).size).toBe(5);
+  });
+
+  it('逐个移除标签，只撤目标条件，最后一个标签移除后仍保留文件夹', () => {
+    const tags = ['工作', '紧急', '待办'];
+    const remaining = removeFilterTag(tags, '紧急');
+    expect(tags).toEqual(['工作', '紧急', '待办']);
+    expect(remaining).toEqual(['工作', '待办']);
+    expect(removeFilterTag(remaining, '紧急')).toEqual(remaining);
+    const last = removeFilterTag(remaining, '工作');
+    expect(filterBarState({ ...initial, tagFilter: last }, [])).toMatchObject({
+      hasOrgFilter: true, canClear: true, chips: [{ kind: 'tag', value: '待办' }],
+    });
+    const tagFilter = removeFilterTag(last, '待办');
+    expect(canClearFilters({ ...initial, tagFilter, folderFilter: null })).toBe(true);
+    expect(canClearFilters({ ...initial, tagFilter })).toBe(false);
+  });
+
+  it('单独的分类或搜索词可清除，空白搜索与无筛选一致', () => {
+    expect(canClearFilters({ ...initial, kind: 'favorite' })).toBe(true);
+    expect(canClearFilters({ ...initial, q: '设计' })).toBe(true);
+    expect(canClearFilters({ ...initial, q: '   ' })).toBe(false);
   });
 });
 

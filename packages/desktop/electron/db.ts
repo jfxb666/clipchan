@@ -22,6 +22,7 @@ import {
   canMoveFolder,
   classify,
   matchSearch,
+  normalizeUrl,
   previewOfImage,
   previewOfText,
   sanitizeTag,
@@ -1006,6 +1007,7 @@ function sanitizeSettings(input: Partial<Settings>): Settings {
     trashLimit: input.trashLimit === undefined ? d.trashLimit : clampInt(input.trashLimit, 1, 9999, d.trashLimit),
     listLayout: input.listLayout === undefined ? d.listLayout : normalizeLayout(input.listLayout),
     excludeApps: Array.isArray(input.excludeApps) ? normalizeExcludeApps(input.excludeApps) : d.excludeApps,
+    urlPreviewEnabled: input.urlPreviewEnabled === true,
     // ★ 只信字符串且最长 8 字符（\r\n 长度 2 合法）：旧库被手改也不至于把任意长串带进拼接结果。
     mergeSeparator: typeof input.mergeSeparator === 'string' ? input.mergeSeparator.slice(0, 8) : d.mergeSeparator,
   };
@@ -1304,15 +1306,20 @@ export function openDb(file: string): Db {
    */
   function attachUrlPreviews(rows: ItemRow[]): ClipItemDTO[] {
     const dtos = rows.map(rowToDto);
-    const linkUrls = new Set<string>();
+    // 预取以归一化后的 URL 为键，旧缓存也可能直接使用剪贴板原文。
+    const linkUrls = new Map<string, string>();
     for (const row of rows) {
       if (row.kind !== 'link') continue;
       const url = row.content;
-      if (typeof url === 'string' && url.length > 0) linkUrls.add(url);
+      if (typeof url === 'string' && url.length > 0) linkUrls.set(url, normalizeUrl(url) ?? url);
     }
     if (linkUrls.size === 0) return dtos;
     const previews = new Map<string, UrlPreviewDTO>();
-    for (const pv of api.getUrlPreviews([...linkUrls])) previews.set(pv.url, pv);
+    // 同一页最多 500 条，但新旧键合起来可能超过一次查询上限。
+    const keys = [...new Set([...linkUrls.values(), ...linkUrls.keys()])];
+    for (let i = 0; i < keys.length; i += MAX_LIMIT) {
+      for (const pv of api.getUrlPreviews(keys.slice(i, i + MAX_LIMIT))) previews.set(pv.url, pv);
+    }
     if (previews.size === 0) return dtos;
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
@@ -1320,7 +1327,7 @@ export function openDb(file: string): Db {
       if (!row || !dto || row.kind !== 'link') continue;
       const url = row.content;
       if (typeof url !== 'string') continue;
-      const pv = previews.get(url);
+      const pv = previews.get(linkUrls.get(url) ?? url) ?? previews.get(url);
       if (pv) dto.urlPreview = pv;
     }
     return dtos;
@@ -2326,7 +2333,7 @@ export function openDb(file: string): Db {
         ? urls.filter((x): x is string => typeof x === 'string' && x.length > 0)
         : [];
       if (list.length === 0) return [];
-      const capped = list.slice(0, 500);
+      const capped = list.slice(0, MAX_LIMIT);
       const marks = capped.map(() => '?').join(', ');
       const rows = raw.prepare(
         `SELECT url, title, domain, icon_url, fetched_at FROM url_previews WHERE url IN (${marks})`,

@@ -10,15 +10,13 @@ export interface SourceGroup {
   items: ClipItemDTO[];
 }
 
-/**
- * sourceApp → 组名。
- * 去掉尾部 .exe（大小写不敏感）—— 用户看 exe 后缀没有意义；DTO 里仍保留原名不丢信息。
- */
-export function sourceLabel(app: string | undefined): string {
-  if (app === undefined) return UNKNOWN_SOURCE_LABEL;
-  const trimmed = app.trim();
-  const stripped = trimmed.toLowerCase().endsWith('.exe') ? trimmed.slice(0, -4).trim() : trimmed;
-  return stripped === '' ? UNKNOWN_SOURCE_LABEL : stripped;
+/** 组头与卡片共用。只展示文件名，避免异常来源把目录带入界面或悬停提示。 */
+export function sourceLabel(app: string | null | undefined, source?: ClipItemDTO['source']): string {
+  if (source === 'merge') return '拼接';
+  if (!app) return UNKNOWN_SOURCE_LABEL;
+  const lastSeparator = Math.max(app.lastIndexOf('/'), app.lastIndexOf('\\'));
+  const filename = app.slice(lastSeparator + 1).trim();
+  return filename.replace(/\.exe$/i, '').trim() || UNKNOWN_SOURCE_LABEL;
 }
 
 /**
@@ -33,7 +31,7 @@ export function groupBySource(items: ClipItemDTO[]): SourceGroup[] {
   const byKey = new Map<string, SourceGroup>();
 
   for (const item of items) {
-    const label = sourceLabel(item.sourceApp);
+    const label = sourceLabel(item.sourceApp, item.source);
     let group = byKey.get(label);
     if (!group) {
       group = { key: label, label, items: [] };

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
 import { ImageIcon, Sparkles, Star } from 'lucide-react';
 import type { ClipItemDTO } from '../types';
@@ -7,10 +7,27 @@ import { useClipStore } from '../state/store';
 import { TypeBadge } from './TypeBadge';
 import { guessLanguage, highlightToHtml, shouldHighlight } from './codeHighlight';
 import { highlightSegments } from './highlight';
-import { cn, formatTime } from './util';
+import { useRespectReducedMotion } from './motion';
+import { sourceLabel } from './sourceGroups';
+import { dayKeyOf, formatCardAge, subscribeCardClock } from './timeline';
+import { cn, formatClock } from './util';
 
 /** 搜索命中片段：用 accent-soft 底衬，暗色主题下同一个变量会自己变深。 */
-const HIT_CLASS = 'rounded-sm bg-accent-soft px-0.5 text-accent';
+const HIT_CLASS = 'rounded-sm bg-accent-soft px-0.5 font-semibold text-ink';
+
+/** 订阅的是显示文本，日期没变的旧记录不用重绘，分钟更新也不会重跑父卡片的语法高亮。 */
+function CardAge({ ts }: { ts: number }) {
+  const readAge = () => formatCardAge(ts);
+  const age = useSyncExternalStore(subscribeCardClock, readAge, readAge);
+  const date = new Date(ts);
+  if (!Number.isFinite(ts) || !Number.isFinite(date.getTime())) return <span className="shrink-0">{age}</span>;
+  const exact = dayKeyOf(ts) + ' ' + formatClock(ts);
+  return (
+    <time className="shrink-0" dateTime={date.toISOString()} title={exact} aria-label={age + '，' + exact}>
+      {age}
+    </time>
+  );
+}
 
 /**
  * 列表卡片（spec §6.3 / §6.5）。
@@ -24,6 +41,8 @@ export interface ClipCardProps {
   selected: boolean;
   /** 当前搜索词：命中的片段加底衬，空串表示不高亮。 */
   term?: string;
+  /** 按来源分组时已由组头标注，卡片不重复显示。 */
+  showSource?: boolean;
   onSelect: (id: string, opts?: { multi?: boolean }) => void;
   onPaste: (id: string) => void;
   onTogglePin: (id: string) => void;
@@ -40,6 +59,7 @@ export function ClipCard({
   item,
   selected,
   term = '',
+  showSource = true,
   onSelect,
   onPaste,
   onTogglePin,
@@ -48,7 +68,14 @@ export function ClipCard({
   onContextMenu,
   onDragStart,
 }: ClipCardProps) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const reduced = useRespectReducedMotion();
+  useEffect(() => {
+    if (selected) cardRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [selected]);
+
   const isCode = item.kind === 'code';
+  const source = showSource ? sourceLabel(item.sourceApp, item.source) : null;
   // ★ 只有图片与文件记录真的能拖出去（Electron 的 startDrag 只认文件路径）。
   //   文本类也挂 draggable 只会让用户拖半天等一句"拖不出去"，所以干脆不给拖拽手柄。
   const canDrag = onDragStart !== undefined && (item.kind === 'image' || item.kind === 'files');
@@ -75,8 +102,10 @@ export function ClipCard({
     : null;
   return (
     <motion.div
-      layout
-      whileHover={{ y: -2 }}
+      ref={cardRef}
+      data-cc-item-id={item.id}
+      layout={!reduced}
+      whileHover={reduced ? undefined : { y: -2 }}
       transition={{ type: 'spring', stiffness: 280, damping: 20 }}
       onClick={(event) => {
         const multi = event.ctrlKey || event.metaKey || event.shiftKey;
@@ -102,41 +131,45 @@ export function ClipCard({
       onMouseEnter={() => onHover?.(item.id)}
       onMouseLeave={() => onHover?.(null)}
       title={canDrag ? '单击选中 · 双击粘贴 · 可拖到其它程序' : '单击选中 · 双击粘贴'}
-      // ★ 用户实测反馈：右侧两个按钮原先写的是 opacity-0 + group-hover 才显形，
-      //   打包版里 computed opacity 恒为 0 —— 用户根本找不到优化入口。改成常态半透明
-      //   （opacity-60）+ 悬停不透明，不再依赖 hover 才可见（也不再需要 group）。
       className={cn(
-        'relative flex cursor-default items-start gap-snug rounded-card border bg-surface p-snug shadow-card',
+        'cc-card relative cursor-default rounded-card border bg-surface px-snug py-[6px] shadow-card',
         // 闪动走 CSS 类：prefers-reduced-motion 下 tokens.css 的 media query 让它整体不生效。
         flashing ? 'cc-flash' : '',
         selected
           ? // ★ 键盘选中（↑/↓ 移动的就是这把选中）：2px 主色环 + 2px 外移，与全局
             //   focus-visible 规范同一副面孔。外移色用 --cc-bg（卡片就坐在主背景上），
-            //   两个主题都过 AA：浅 5.89:1 / 深 6.80:1（见 tokens.css 焦点环注释）。
+            //   两个主题都过 AA：浅 5.80:1 / 深 6.80:1（见 tokens.css 焦点环注释）。
             'border-primary ring-2 ring-primary ring-offset-2 ring-offset-bg'
           : 'border-line hover:border-line-strong',
       )}
-      style={{ contentVisibility: 'auto', containIntrinsicSize: '96px' } as CSSProperties}
+      style={{
+        contentVisibility: 'auto',
+        containIntrinsicSize: item.kind === 'image' ? 'auto 64px' : 'auto 40px',
+      } as CSSProperties}
     >
-      <TypeBadge kind={item.kind} className="mt-[2px]" />
+      <div
+        className={cn(
+          'cc-card-grid grid items-start gap-x-tight gap-y-micro',
+          item.kind === 'image' && 'cc-card-grid--image',
+        )}
+      >
+        <TypeBadge kind={item.kind} className="justify-self-start [grid-area:badge]" />
+        {item.kind === 'image' ? (
+          <div className="h-16 w-16 overflow-hidden rounded-button bg-surface-2 [grid-area:thumb]">
+            {item.thumbUrl ? (
+              <img src={item.thumbUrl} alt="" className="h-16 w-16 object-cover" />
+            ) : (
+              <div className="flex h-16 w-16 items-center justify-center text-ink-3">
+                <ImageIcon size={20} aria-hidden />
+              </div>
+            )}
+          </div>
+        ) : null}
 
-      {item.kind === 'image' ? (
-        <div className="h-16 w-16 shrink-0 overflow-hidden rounded-button bg-surface-2">
-          {item.thumbUrl ? (
-            <img src={item.thumbUrl} alt="" className="h-16 w-16 object-cover" />
-          ) : (
-            <div className="flex h-16 w-16 items-center justify-center text-ink-3">
-              <ImageIcon size={20} aria-hidden />
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      <div className="min-w-0 flex-1">
         <p
           className={cn(
-            'line-clamp-2 break-all text-[13px] leading-[1.6] text-ink',
-            isCode && 'font-mono text-[12px]',
+            isCode ? 'font-mono text-[13px]' : 'text-[14px]',
+            'line-clamp-2 min-h-[20px] break-all leading-[20px] text-ink [grid-area:preview]',
           )}
         >
           {hlHtml !== null ? (
@@ -153,58 +186,69 @@ export function ClipCard({
             )
           )}
         </p>
-        <div className="mt-tight flex items-center gap-tight text-[11px] text-ink-3">
-          <span>{formatTime(item.createdAt)}</span>
-          {item.sizeLabel ? <span>· {item.sizeLabel}</span> : null}
-          {item.source === 'merge' ? <span>· 拼接</span> : null}
-          {/* 链接预览：只露域名。★ 分隔符用仓库既有的「· 」（与 sizeLabel / 拼接一致），
-              不额外加图标依赖；truncate 防长域名把卡片撑破——域名比标题短得多，
-              标题留给 title 属性，悬停才看得见。 */}
+        <div className="flex min-w-0 items-center gap-micro overflow-hidden whitespace-nowrap text-[12px] leading-[16px] text-ink-3 [grid-area:meta]">
+          {/* 时间始终完整，优先保留来源，尺寸和域名只取剩余宽度。 */}
+          <span className="flex max-w-full shrink-0 items-center gap-micro">
+            {source ? (
+              <>
+                <span className="truncate" title={source}>
+                  {source}
+                </span>
+                <span aria-hidden>·</span>
+              </>
+            ) : null}
+            <CardAge ts={item.createdAt} />
+          </span>
+          {item.sizeLabel ? (
+            <span className="truncate" title={item.sizeLabel}>
+              · {item.sizeLabel}
+            </span>
+          ) : null}
           {item.urlPreview ? (
             <span className="truncate" title={item.urlPreview.title || item.urlPreview.url}>
               · {item.urlPreview.domain}
             </span>
           ) : null}
         </div>
-      </div>
 
-      {/* ★ 对齐微调：mt-[2px] 与 TypeBadge 的 mt-[2px] 同拍——星标/优化这对图标按钮
-          的顶边和类型徽章的顶边齐平（按钮 20px 高、徽章 22px 高，顶对齐即光学对齐）。 */}
-      <div className="mt-[2px] flex shrink-0 items-center gap-[2px]">
-        {onOptimize ? (
+        {/* 24px 热区与 20px 的首行居中对齐，向上下各扩展 2px。 */}
+        <div className="-my-[2px] flex items-center gap-[2px] [grid-area:actions]">
+          {onOptimize ? (
+            <button
+              type="button"
+              title="优化提示词"
+              aria-label="优化提示词"
+              onClick={(event) => {
+                // 同收藏按钮：单击只开优化面板，不能顺带选中卡片。
+                event.stopPropagation();
+                onOptimize(item.id);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-primary-soft hover:text-primary"
+            >
+              <Sparkles size={14} aria-hidden />
+            </button>
+          ) : null}
+
           <button
             type="button"
-            title="优化提示词"
+            title={item.pinned ? '取消收藏' : '收藏（Ctrl+D）'}
+            aria-label="收藏"
+            aria-pressed={item.pinned}
             onClick={(event) => {
-              // 同收藏按钮：单击只开优化面板，不能顺带选中卡片。
+              // 固定按钮：单击不能冒泡成"选中卡片"。
               event.stopPropagation();
-              onOptimize(item.id);
+              onTogglePin(item.id);
             }}
             onDoubleClick={(event) => event.stopPropagation()}
-            className="shrink-0 rounded-full p-[3px] text-ink-3 opacity-60 transition-colors hover:opacity-100 hover:text-primary"
+            className={cn(
+              'flex h-[24px] w-[24px] items-center justify-center rounded-full transition-colors hover:bg-primary-soft hover:text-primary',
+              item.pinned ? 'text-primary' : 'text-ink-3',
+            )}
           >
-            <Sparkles size={14} aria-hidden />
+            <Star size={14} fill={item.pinned ? 'currentColor' : 'none'} aria-hidden />
           </button>
-        ) : null}
-
-        <button
-          type="button"
-          title={item.pinned ? '取消收藏' : '收藏（Ctrl+D）'}
-          onClick={(event) => {
-            // 固定按钮：单击不能冒泡成"选中卡片"。
-            event.stopPropagation();
-            onTogglePin(item.id);
-          }}
-          onDoubleClick={(event) => event.stopPropagation()}
-          className={cn(
-            'shrink-0 rounded-full p-[3px] transition-colors',
-            item.pinned
-              ? 'text-warm'
-              : 'text-ink-3 opacity-60 hover:opacity-100 hover:text-warm',
-          )}
-        >
-          <Star size={14} fill={item.pinned ? 'currentColor' : 'none'} aria-hidden />
-        </button>
+        </div>
       </div>
     </motion.div>
   );

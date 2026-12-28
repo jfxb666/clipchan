@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Copy, Play, Save, Square, X } from 'lucide-react';
+import { Copy, Play, Save, X } from 'lucide-react';
 import type { AiProvider, AssistRequest, AssistResult, CustomAction } from '../types';
 import { getPlatform } from '../platform/adapter';
 import { aiErrorMessage } from './aiProviderForm';
@@ -9,6 +9,8 @@ import {
   ASSIST_ACTION_OPTIONS,
   ASSIST_LANG_OPTIONS,
   assistNeedsLang,
+  assistRunLabel,
+  assistSendNotice,
   assistStatusOf,
   defaultTargetLang,
   degradedHint,
@@ -48,11 +50,11 @@ export interface AssistViewProps {
 }
 
 const SELECT_CLASS =
-  'max-w-[190px] shrink-0 rounded-input border border-line bg-surface px-snug py-[4px] text-[11px] text-ink outline-none focus:border-primary';
+  'min-h-8 max-w-[190px] shrink-0 rounded-input border border-line bg-surface px-snug py-[4px] text-[12px] text-ink focus:border-primary';
 const GHOST_BUTTON_CLASS =
-  'shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60';
+  'min-h-8 shrink-0 rounded-button border border-line px-snug py-[4px] text-[12px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60';
 const PRIMARY_BUTTON_CLASS =
-  'flex items-center gap-[4px] rounded-button bg-primary px-snug py-[4px] text-[11px] text-on-primary hover:opacity-90 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-60';
+  'flex min-h-8 shrink-0 items-center gap-[4px] rounded-button bg-primary px-snug py-[4px] text-[12px] text-on-primary enabled:hover:opacity-90 enabled:active:opacity-80 disabled:cursor-not-allowed disabled:bg-primary-soft disabled:text-ink-2';
 
 /** 默认选第一个配好 Key 的 provider；都没有就落到第一个，再没有就是空串。 */
 function initialProviderId(providers: AiProvider[]): string {
@@ -89,6 +91,7 @@ export function AssistView({
   const [result, setResult] = useState<AssistResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const activeRequest = useRef<symbol | null>(null);
   /**
    * 自定义动作列表：null = 还没读到（不渲染那一组，避免闪「空态提示」），
    * [] = 读到了但用户还没配（显示静默提示），有值 = 渲染按钮。
@@ -119,6 +122,7 @@ export function AssistView({
 
   // 换一条记录重新打开面板：原文变了就把上一次的结果与语言猜测一起换掉。
   useEffect(() => {
+    activeRequest.current = null;
     setResult(null);
     setError(null);
     setRunning(false);
@@ -128,7 +132,7 @@ export function AssistView({
   // Esc 关闭。★ 焦点在输入框里时不抢：用户可能只是想把输入框清掉/取消输入法候选。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
@@ -142,11 +146,15 @@ export function AssistView({
 
   const status = assistStatusOf(running, result, error);
   const degraded = result !== null ? degradedHint(result.degraded) : '';
-  const canRun = !running && providerId !== '' && source.trim() !== '';
+  const provider = providers.find((p) => p.id === providerId);
+  const sendNotice = assistSendNotice(provider, { custom: customId !== null, extra });
+  const canRun = !running && Boolean(provider?.id && provider.model?.trim()) && source.trim() !== '';
   const resultText = result?.text ?? '';
 
   async function run(): Promise<void> {
-    if (!canRun) return;
+    if (!canRun || activeRequest.current !== null) return;
+    const request = Symbol();
+    activeRequest.current = request;
     setResult(null);
     setError(null);
     setRunning(true);
@@ -164,11 +172,14 @@ export function AssistView({
         if (trimmedExtra !== '') req.extra = trimmedExtra;
       }
       const res = await onAssist(req);
-      setResult(res);
+      if (activeRequest.current === request) setResult(res);
     } catch (err) {
-      setError(aiErrorMessage(err));
+      if (activeRequest.current === request) setError(aiErrorMessage(err));
     } finally {
-      setRunning(false);
+      if (activeRequest.current === request) {
+        activeRequest.current = null;
+        setRunning(false);
+      }
     }
   }
 
@@ -192,7 +203,7 @@ export function AssistView({
           type="button"
           title="关闭（Esc）"
           onClick={onClose}
-          className="shrink-0 rounded-full p-micro text-ink-3 transition-colors hover:text-accent"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:text-ink"
         >
           <X size={14} aria-hidden />
         </button>
@@ -205,7 +216,7 @@ export function AssistView({
 
       {providers.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-snug px-base">
-          <p className="text-[12px] text-ink-2">还没有配置 AI 服务</p>
+          <p className="text-[12px] text-ink-2">{sendNotice}</p>
           <button type="button" className={PRIMARY_BUTTON_CLASS} onClick={onGoSettings}>
             去设置
           </button>
@@ -215,6 +226,7 @@ export function AssistView({
           <div className="flex shrink-0 flex-wrap items-center gap-snug px-base pt-snug">
             <select
               value={providerId}
+              disabled={running}
               onChange={(event) => setProviderId(event.target.value)}
               className={SELECT_CLASS}
               aria-label="AI 服务"
@@ -226,21 +238,23 @@ export function AssistView({
               ))}
             </select>
 
-            {/* 五个内置动作：横向一排，选中态用 accent（与 Toast 的 warn 同一套配色）。 */}
+            {/* 五个内置动作与自定义动作互斥，选中态沿用强调底色。 */}
             <div className="flex shrink-0 items-center gap-[2px] rounded-button border border-line bg-surface-2 p-[2px]">
               {ASSIST_ACTION_OPTIONS.map((option) => (
                 <button
                   key={option.id}
                   type="button"
                   title={option.hint}
+                  disabled={running}
+                  aria-pressed={customId === null && action === option.id}
                   onClick={() => {
                     setAction(option.id);
                     setCustomId(null);
                   }}
                   className={cn(
-                    'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
+                    'min-h-6 rounded-[9px] px-snug py-[3px] text-[12px] transition-colors',
                     customId === null && action === option.id
-                      ? 'bg-accent-soft font-medium text-accent'
+                      ? 'bg-accent-soft font-semibold text-ink'
                       : 'text-ink-2 hover:text-ink',
                   )}
                 >
@@ -254,17 +268,19 @@ export function AssistView({
             {customActions === null ? null : customActions.length === 0 ? (
               <p className="shrink-0 text-[11px] text-ink-3">在设置 → AI 自定义动作里添加你的专属动作</p>
             ) : (
-              <div className="flex shrink-0 items-center gap-[2px] rounded-button border border-line bg-surface-2 p-[2px]">
+              <div className="cc-scroll flex max-w-full items-center gap-[2px] overflow-x-auto rounded-button border border-line bg-surface-2 p-[2px]">
                 {customActions.map((custom) => (
                   <button
                     key={custom.id}
                     type="button"
                     title={customPromptSummary(custom.prompt)}
+                    disabled={running}
+                    aria-pressed={customId === custom.id}
                     onClick={() => setCustomId(custom.id)}
                     className={cn(
-                      'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
+                      'min-h-6 shrink-0 rounded-[9px] px-snug py-[3px] text-[12px] transition-colors',
                       customId === custom.id
-                        ? 'bg-accent-soft font-medium text-accent'
+                        ? 'bg-accent-soft font-semibold text-ink'
                         : 'text-ink-2 hover:text-ink',
                     )}
                   >
@@ -278,6 +294,7 @@ export function AssistView({
             {customId === null && assistNeedsLang(action) ? (
               <select
                 value={targetLang}
+                disabled={running}
                 onChange={(event) => setTargetLang(event.target.value)}
                 className={SELECT_CLASS}
                 aria-label="目标语言"
@@ -295,9 +312,10 @@ export function AssistView({
             {customId === null ? (
               <input
                 value={extra}
+                disabled={running}
                 onChange={(event) => setExtra(event.target.value)}
                 placeholder="可选的额外要求（例如：更口语一点）"
-                className="min-w-0 flex-1 rounded-input border border-line bg-surface px-snug py-[5px] text-[12px] text-ink outline-none placeholder:text-ink-3 focus:border-primary"
+                className="min-h-8 min-w-0 flex-1 rounded-input border border-line bg-surface px-snug py-[5px] text-[12px] text-ink placeholder:text-ink-3 focus:border-primary"
                 aria-label="额外要求"
               />
             ) : (
@@ -306,37 +324,40 @@ export function AssistView({
                 提示词在设置 → AI 自定义动作里维护
               </p>
             )}
-            {/* ★ 不做真取消：主进程这版没有 cancel 通道，所以运行中只置灰并写明正在处理，不骗用户。 */}
             <button
               type="button"
               className={PRIMARY_BUTTON_CLASS}
               disabled={!canRun}
-              title={running ? '这一版还不能中途取消，等它跑完' : '开始'}
+              aria-describedby="assist-send-notice"
               onClick={() => void run()}
             >
-              {running ? <Square size={11} aria-hidden /> : <Play size={11} aria-hidden />}
-              {running ? '停止' : '开始'}
+              {!running ? <Play size={11} aria-hidden /> : null}
+              {assistRunLabel(running)}
             </button>
-            {running ? <span className="shrink-0 text-[11px] text-ink-3">正在处理…</span> : null}
           </div>
+          <p id="assist-send-notice" className="cc-scroll mx-base mt-tight max-h-16 shrink-0 overflow-y-auto break-all rounded-input bg-surface-2 px-snug py-micro text-[12px] text-ink">
+            {sendNotice}
+          </p>
 
           <div className="flex min-h-0 flex-1 flex-col gap-tight px-base py-snug">
             {status === 'error' && error !== null ? (
               <div className="cc-scroll flex min-h-0 flex-1 flex-col gap-snug overflow-y-auto rounded-input border border-line bg-surface px-snug py-tight">
-                <p className="text-[11px] leading-[1.6] text-accent">{error}</p>
+                <p role="alert" className="text-[12px] leading-[1.6] text-danger">{error}</p>
                 <div>
-                  <button type="button" className={GHOST_BUTTON_CLASS} onClick={() => void run()}>
+                  <button type="button" className={GHOST_BUTTON_CLASS} disabled={!canRun} onClick={() => void run()}>
                     重试
                   </button>
                 </div>
               </div>
             ) : status === 'running' ? (
-              <p className="flex min-h-0 flex-1 items-center justify-center text-[11px] text-ink-3">正在处理…</p>
+              <p role="status" className="flex min-h-0 flex-1 items-center justify-center text-[12px] text-ink-2">
+                正在处理，请等待结果。
+              </p>
             ) : status === 'done' ? (
               <>
                 {/* degraded：模型没按 <result> 契约返回，正文是整段回复的兜底，得让用户知道。 */}
                 {degraded !== '' ? (
-                  <p className="shrink-0 rounded-input bg-accent-soft px-snug py-tight text-[11px] leading-[1.6] text-accent">
+                  <p role="status" className="shrink-0 rounded-input bg-accent-soft px-snug py-tight text-[12px] leading-[1.6] text-danger">
                     {degraded}
                   </p>
                 ) : null}

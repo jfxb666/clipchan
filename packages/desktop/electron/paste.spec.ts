@@ -269,7 +269,7 @@ describe('PasteService.pasteItem 编排顺序', () => {
     }
   });
 
-  it('记录不存在 → {no-target}，不写剪贴板、不调助手', async () => {
+  it('记录不存在 → {missing}，不写剪贴板、不调助手', async () => {
     const writer = fakeWriter();
     const helper = fakeHelper({ ok: true });
     const svc = new PasteService({
@@ -280,12 +280,15 @@ describe('PasteService.pasteItem 编排顺序', () => {
       writer,
     });
 
-    expect(await svc.pasteItem('missing')).toEqual({ ok: false, reason: 'no-target' });
+    const result = await svc.pasteItem('missing');
+    expect(result).toEqual({ ok: false, reason: 'missing' });
+    expect(pasteHintOf(result)).not.toContain('已复制');
+    expect(pasteHintOf(result)).not.toContain('Ctrl+V');
     expect(writer.texts).toEqual([]);
     expect(helper.calls).toEqual([]);
   });
 
-  it('writer 抛异常（剪贴板被占用）→ {send-failed}，不 touch、不消耗目标', async () => {
+  it('writer 抛异常（剪贴板被占用）→ {write-failed}，不 touch、不消耗目标', async () => {
     const events: string[] = [];
     const writer: ClipboardWriter = {
       writeText: () => {
@@ -303,12 +306,15 @@ describe('PasteService.pasteItem 编排顺序', () => {
       writer,
     });
 
-    expect(await svc.pasteItem('a1')).toEqual({ ok: false, reason: 'send-failed' });
+    const result = await svc.pasteItem('a1');
+    expect(result).toEqual({ ok: false, reason: 'write-failed' });
+    expect(pasteHintOf(result)).not.toContain('已复制');
+    expect(pasteHintOf(result)).not.toContain('Ctrl+V');
     expect(events).toEqual(['getRow', 'writeText']);
     expect(helper.calls).toEqual([]);
   });
 
-  it('空 id → {send-failed}，不碰 db', async () => {
+  it('空 id → {write-failed}，不碰 db', async () => {
     const events: string[] = [];
     const svc = new PasteService({
       db: fakeDb(textRow('a1', 'x'), events),
@@ -317,7 +323,7 @@ describe('PasteService.pasteItem 编排顺序', () => {
       getSettings: () => ({ autoPaste: true }),
       writer: fakeWriter(events),
     });
-    expect(await svc.pasteItem('')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pasteItem('')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual([]);
   });
 
@@ -344,7 +350,7 @@ describe('PasteService.pasteItem 编排顺序', () => {
     expect(writer.texts).toEqual([]);
   });
 
-  it('图片没有 dataDir / 没有 image_path → {send-failed}，不写剪贴板', async () => {
+  it('图片没有 dataDir / 没有 image_path → {write-failed}，不写剪贴板', async () => {
     const writer = fakeWriter();
     const svc = new PasteService({
       db: fakeDb(imageRow('i1', 'images/i1.jpg')),
@@ -353,7 +359,7 @@ describe('PasteService.pasteItem 编排顺序', () => {
       getSettings: () => ({ autoPaste: true }),
       writer,
     });
-    expect(await svc.pasteItem('i1')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pasteItem('i1')).toEqual({ ok: false, reason: 'write-failed' });
     expect(writer.images).toEqual([]);
   });
 
@@ -466,7 +472,7 @@ describe('PasteService.pasteText 编排（与 pasteItem 同构，但不查库、
     expect(helper.calls).toEqual([0x5555]);
   });
 
-  it('空文本 → {send-failed}，不写剪贴板、不调助手、不碰 db', async () => {
+  it('空文本 → {write-failed}，不写剪贴板、不调助手、不碰 db', async () => {
     const events: string[] = [];
     const writer = fakeWriter(events);
     const helper = fakeHelper({ ok: true });
@@ -478,7 +484,7 @@ describe('PasteService.pasteText 编排（与 pasteItem 同构，但不查库、
       writer,
     });
 
-    expect(await svc.pasteText('')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pasteText('')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual([]);
     expect(writer.texts).toEqual([]);
     expect(helper.calls).toEqual([]);
@@ -552,7 +558,7 @@ describe('PasteService.pasteText 编排（与 pasteItem 同构，但不查库、
     }
   });
 
-  it('writer 抛异常（剪贴板被占用）→ {send-failed}，不消耗目标、不 touch', async () => {
+  it('writer 抛异常（剪贴板被占用）→ {write-failed}，不消耗目标、不 touch', async () => {
     const events: string[] = [];
     const writer: ClipboardWriter = {
       writeText: () => {
@@ -570,7 +576,7 @@ describe('PasteService.pasteText 编排（与 pasteItem 同构，但不查库、
       writer,
     });
 
-    expect(await svc.pasteText('x')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pasteText('x')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual(['writeText']);
     expect(events).not.toContain('touch');
     expect(helper.calls).toEqual([]);
@@ -669,7 +675,7 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
     expect(writer.texts).toEqual([]);
   });
 
-  it('记录不存在 → {no-target}，不写剪贴板', async () => {
+  it('记录不存在 → {missing}，不写剪贴板', async () => {
     const writer = fakeWriter();
     const svc = new PasteService({
       db: fakeDb(null),
@@ -679,11 +685,11 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
       writer,
     });
 
-    expect(await svc.copyItem('gone')).toEqual({ ok: false, reason: 'no-target' });
+    expect(await svc.copyItem('gone')).toEqual({ ok: false, reason: 'missing' });
     expect(writer.texts).toEqual([]);
   });
 
-  it('空 id → {send-failed}，不碰 db', async () => {
+  it('空 id → {write-failed}，不碰 db', async () => {
     const events: string[] = [];
     const svc = new PasteService({
       db: fakeDb(textRow('a1', 'x'), events),
@@ -693,11 +699,11 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
       writer: fakeWriter(events),
     });
 
-    expect(await svc.copyItem('')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.copyItem('')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual([]);
   });
 
-  it('剪贴板被占用（writer 抛）→ {send-failed}，不假装成功', async () => {
+  it('剪贴板被占用（writer 抛）→ {write-failed}，不假装成功', async () => {
     const svc = new PasteService({
       db: fakeDb(textRow('a1', 'x')),
       helper: fakeHelper({ ok: true }),
@@ -711,10 +717,10 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
       },
     });
 
-    expect(await svc.copyItem('a1')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.copyItem('a1')).toEqual({ ok: false, reason: 'write-failed' });
   });
 
-  it('空文本记录 → {send-failed}（不把空串塞进剪贴板）', async () => {
+  it('空文本记录 → {write-failed}（不把空串塞进剪贴板）', async () => {
     const writer = fakeWriter();
     const svc = new PasteService({
       db: fakeDb(textRow('a1', '')),
@@ -724,7 +730,7 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
       writer,
     });
 
-    expect(await svc.copyItem('a1')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.copyItem('a1')).toEqual({ ok: false, reason: 'write-failed' });
     expect(writer.texts).toEqual([]);
   });
 });
@@ -732,6 +738,55 @@ describe('PasteService.copyItem（只复制，不粘贴）', () => {
 // ---------------- 出方向 v0.6.0：写文件 / 纯文本 / 批量 / 富文本 ----------------
 
 describe('PasteService 写文件记录（P0-1）', () => {
+  it('真 db 文件记录只写 writeFiles，不把文件摘要写成文本', async () => {
+    const db = openDb(':memory:');
+    try {
+      const fileId = db.insertFiles(['D:\\评审计划.docx']).id;
+      const writer = fakeWriter();
+      const svc = new PasteService({
+        db,
+        helper: fakeHelper({ ok: true }),
+        tracker: fakeTracker(null),
+        getSettings: () => ({ autoPaste: false }),
+        writer,
+      });
+
+      expect(await svc.pasteItem(fileId)).toEqual({ ok: false, reason: 'no-target' });
+      expect(writer.files).toEqual([['D:\\评审计划.docx']]);
+      expect(writer.texts).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('pasteMany 跳过文件记录，单文件返回 missing，混合时只写文本并只 touch 文本', async () => {
+    const db = openDb(':memory:');
+    try {
+      const textId = db.insertText('普通文本', { now: 1000 }).id;
+      const fileId = db.insertFiles(['D:\\评审计划.docx'], { now: 2000 }).id;
+      const writer = fakeWriter();
+      const touched: string[] = [];
+      const originalTouch = db.touch.bind(db);
+      const dbWithTouch = { ...db, touch: (id: string) => { touched.push(id); originalTouch(id); } } as Db;
+      const svc = new PasteService({
+        db: dbWithTouch,
+        helper: fakeHelper({ ok: true }),
+        tracker: fakeTracker(null),
+        getSettings: () => ({ autoPaste: false }),
+        writer,
+      });
+
+      expect(await svc.pasteMany([fileId])).toEqual({ ok: false, reason: 'missing' });
+      expect(writer.texts).toEqual([]);
+      expect(await svc.pasteMany([textId, fileId])).toEqual({ ok: false, reason: 'no-target' });
+      expect(writer.texts).toEqual(['普通文本']);
+      expect(writer.texts.join('')).not.toContain('评审计划.docx');
+      expect(touched).toEqual([textId]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('copyItem：writeFiles 收到 getFilePaths 的同一批路径，回 {ok:true}', async () => {
     const paths = ['D:\\报告\\a.pdf', 'D:\\报告\\b.xlsx'];
     const writer = fakeWriter();
@@ -797,7 +852,7 @@ describe('PasteService 写文件记录（P0-1）', () => {
     expect(writer.files).toEqual([]);
   });
 
-  it('writer 没有 writeFiles → {no-target}，且绝不退回 writeText', async () => {
+  it('writer 没有 writeFiles → {unsupported}，且绝不退回 writeText', async () => {
     const paths = ['D:\\a.txt'];
     const writer = bareWriter();
     const svc = new PasteService({
@@ -808,11 +863,11 @@ describe('PasteService 写文件记录（P0-1）', () => {
       writer,
     });
 
-    expect(await svc.copyItem('f1')).toEqual({ ok: false, reason: 'no-target' });
+    expect(await svc.copyItem('f1')).toEqual({ ok: false, reason: 'unsupported' });
     expect(writer.texts).toEqual([]);
   });
 
-  it('writer.writeFiles 回 false（助手写不出真 CF_HDROP）→ {send-failed}，不假装成功', async () => {
+  it('writer.writeFiles 回 false（无法写入 CF_HDROP）→ {write-failed}，不假装成功', async () => {
     const events: string[] = [];
     const paths = ['D:\a.txt'];
     const svc = new PasteService({
@@ -827,7 +882,7 @@ describe('PasteService 写文件记录（P0-1）', () => {
       },
     });
 
-    expect(await svc.copyItem('f1')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.copyItem('f1')).toEqual({ ok: false, reason: 'write-failed' });
     // 失败不能 touch、不能消耗目标窗口。
     expect(events).toEqual(['getRow']);
   });
@@ -848,7 +903,7 @@ describe('PasteService 写文件记录（P0-1）', () => {
     expect(await svc.copyItem('f1')).toEqual({ ok: true });
   });
 
-  it('writer.writeFiles 抛异常 → {send-failed}，不 touch、不消耗目标', async () => {
+  it('writer.writeFiles 抛异常 → {write-failed}，不 touch、不消耗目标', async () => {
     const events: string[] = [];
     const paths = ['D:\\a.txt'];
     const svc = new PasteService({
@@ -865,7 +920,7 @@ describe('PasteService 写文件记录（P0-1）', () => {
       },
     });
 
-    expect(await svc.pasteItem('f1')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pasteItem('f1')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual(['getRow']);
   });
 });
@@ -903,6 +958,21 @@ describe('PasteService.pastePlain（P2-9 一键纯文本）', () => {
     expect(writer.texts).toEqual([]);
   });
 
+  it('文件行不支持粘贴为纯文本，且不把摘要写入剪贴板', async () => {
+    const writer = fakeWriter();
+    const svc = new PasteService({
+      db: fakeDb(filesRow('f1', ['D:\\评审计划.docx']), [], { filePaths: ['D:\\评审计划.docx'] }),
+      helper: fakeHelper({ ok: true }),
+      tracker: fakeTracker(null),
+      getSettings: () => ({ autoPaste: true }),
+      writer,
+    });
+
+    expect(await svc.pastePlain('f1')).toEqual({ ok: false, reason: 'unsupported' });
+    expect(writer.texts).toEqual([]);
+    expect(writer.files).toEqual([]);
+  });
+
   it('空文本 → {missing}，不写剪贴板、不 touch', async () => {
     const events: string[] = [];
     const writer = fakeWriter(events);
@@ -919,7 +989,7 @@ describe('PasteService.pastePlain（P2-9 一键纯文本）', () => {
     expect(writer.texts).toEqual([]);
   });
 
-  it('记录不存在 → {no-target}，不写剪贴板', async () => {
+  it('记录不存在 → {missing}，不写剪贴板', async () => {
     const writer = fakeWriter();
     const svc = new PasteService({
       db: fakeDb(null),
@@ -929,11 +999,11 @@ describe('PasteService.pastePlain（P2-9 一键纯文本）', () => {
       writer,
     });
 
-    expect(await svc.pastePlain('gone')).toEqual({ ok: false, reason: 'no-target' });
+    expect(await svc.pastePlain('gone')).toEqual({ ok: false, reason: 'missing' });
     expect(writer.texts).toEqual([]);
   });
 
-  it('空 id → {send-failed}，不碰 db', async () => {
+  it('空 id → {write-failed}，不碰 db', async () => {
     const events: string[] = [];
     const svc = new PasteService({
       db: fakeDb(textRow('a1', 'x'), events),
@@ -943,7 +1013,7 @@ describe('PasteService.pastePlain（P2-9 一键纯文本）', () => {
       writer: fakeWriter(events),
     });
 
-    expect(await svc.pastePlain('')).toEqual({ ok: false, reason: 'send-failed' });
+    expect(await svc.pastePlain('')).toEqual({ ok: false, reason: 'write-failed' });
     expect(events).toEqual([]);
   });
 
@@ -1011,6 +1081,27 @@ describe('PasteService.pasteMany（P2-8 批量粘贴）', () => {
 
     expect(await svc.pasteMany(['i1', 'e1', 'gone'])).toEqual({ ok: false, reason: 'missing' });
     expect(writer.texts).toEqual([]);
+  });
+
+  it('批量写入器抛异常 → {write-failed}，不 touch、不消耗目标', async () => {
+    const events: string[] = [];
+    const rows = { a1: textRow('a1', 'a', 1) };
+    const svc = new PasteService({
+      db: fakeDb(null, events, { rows }),
+      helper: fakeHelper({ ok: true }),
+      tracker: fakeTracker(0x3333, events),
+      getSettings: () => ({ autoPaste: true }),
+      writer: {
+        writeText: () => {
+          events.push('writeText');
+          throw new Error('剪贴板被锁');
+        },
+        writeImage: () => {},
+      },
+    });
+
+    expect(await svc.pasteMany(['a1'])).toEqual({ ok: false, reason: 'write-failed' });
+    expect(events).toEqual(['getRow', 'writeText']);
   });
 
   it('空数组 → {missing}，不碰 db', async () => {

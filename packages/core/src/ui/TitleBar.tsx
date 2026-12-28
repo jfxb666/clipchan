@@ -46,7 +46,7 @@ export function TitleBar({
           <button
             type="button"
             onClick={onBack}
-            className="cc-no-drag rounded-button px-tight py-[2px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+            className="cc-no-drag min-h-[24px] shrink-0 rounded-button px-tight text-[12px] text-ink-2 hover:bg-surface-2 hover:text-ink"
           >
             返回列表
           </button>
@@ -56,13 +56,13 @@ export function TitleBar({
 
       <div className="flex-1" />
 
-      {/* 幽灵模式：常驻暗红圆点 + 剩余时间（spec §6.8） */}
+      {/* 幽灵模式：常驻状态点与剩余时间（spec §6.8） */}
       {ghostActive ? (
         <span
-          className="cc-no-drag flex items-center gap-tight rounded-full bg-accent-soft px-tight py-[3px] text-[11px] text-accent"
+          className="cc-no-drag flex shrink-0 items-center gap-tight rounded-full bg-accent-soft px-tight py-micro text-[12px] leading-[16px] text-danger"
           title="幽灵模式中，复制的任何内容都不会被记录，也不会在结束后补录"
         >
-          <span className="h-[7px] w-[7px] rounded-full bg-accent" />
+          <span className="h-[7px] w-[7px] rounded-full bg-danger" aria-hidden />
           幽灵模式 · 剩余 {formatRemaining(ghostRemainingMs)}
         </span>
       ) : null}
@@ -71,7 +71,8 @@ export function TitleBar({
         type="button"
         title="最小化"
         onClick={onHide}
-        className="cc-no-drag rounded-button p-[5px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+        aria-label="最小化"
+        className="cc-no-drag flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-button text-ink-2 hover:bg-surface-2 hover:text-ink"
       >
         <Minus size={14} aria-hidden />
       </button>
@@ -79,7 +80,8 @@ export function TitleBar({
         type="button"
         title="隐藏到托盘"
         onClick={onClose}
-        className="cc-no-drag rounded-button p-[5px] text-ink-2 hover:bg-accent-soft hover:text-accent"
+        aria-label="隐藏到托盘"
+        className="cc-no-drag flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-button text-ink-2 hover:bg-accent-soft hover:text-danger"
       >
         <X size={14} aria-hidden />
       </button>

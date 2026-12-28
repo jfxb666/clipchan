@@ -17,10 +17,12 @@ import type {
 import { DEFAULT_SETTINGS } from '../types';
 import { parseSearch, type SearchNode, type SearchTimeRange } from '../logic/searchQuery';
 import { getPlatform } from '../platform/adapter';
+import { canClearFilters } from '../ui/organizeView';
 import {
   GHOST_RESUME_TOAST,
   UNDO_LABEL,
   appToastTone,
+  clearUnpinnedConfirmText,
   ghostOnToast,
   mergeToast,
   pasteToast,
@@ -30,6 +32,7 @@ import {
   type ToastTone,
 } from '../ui/toastText';
 import { TRASH_PAGE_SIZE, nextTrashOffset } from '../ui/trashViewLogic';
+import { visibleOrderIds } from '../ui/visibleOrder';
 import { parseTagSuggestions } from '@clipchan/ai';
 
 /**
@@ -46,7 +49,7 @@ import { parseTagSuggestions } from '@clipchan/ai';
 /** 每页条数（spec §8.1：limit 200）。 */
 export const PAGE_SIZE = 200;
 /** 搜索防抖（spec §7.7 实时过滤；连打多次只发一次请求）。 */
-export const QUERY_DEBOUNCE_MS = 300;
+export const QUERY_DEBOUNCE_MS = 120;
 /** 浮层提示停留时长。 */
 export const TOAST_TTL_MS = 3000;
 /** Ctrl+Delete 待确认态的存活时间：超时未再按就作废（与设置页 3 秒复位一致）。 */
@@ -89,6 +92,10 @@ export interface ClipStoreState {
   /** 当前分类/搜索词下的真实总数（不是已加载条数）：状态栏「共 N 条」用它。 */
   total: number;
   loading: boolean;
+  /** 搜索词或筛选已变，等待新首屏（含防抖期间）。旧行仅供展示，不能选中或提交。 */
+  searchPending: boolean;
+  /** 当前首屏请求的失败原因。与输入语法提示 searchErrors 分开，重试成功后清除。 */
+  searchError: string | null;
   settings: Settings;
   ghost: GhostState;
   capabilities: Capabilities;
@@ -184,8 +191,10 @@ export interface ClipStoreActions {
   setMode(mode: AppMode): void;
   /** 切侧栏分类：清空选中并立刻重新请求（不走防抖）。 */
   setKind(kind: KindFilter): void;
-  /** 搜索词：防抖 300ms 后请求，连打多次只发一次。 */
+  /** 改词立即使旧结果失效，防抖结束后只请求最后一次输入。 */
   setQuery(q: string): void;
+  /** 一次撤销类型、搜索词、标签和文件夹筛选，保留布局偏好。 */
+  clearFilters(): void;
   /** 首屏 / 重新加载（offset 0，替换列表）。 */
   load(): Promise<void>;
   /** 滚到底加载下一页；hasMore=false 时不发请求。 */
@@ -208,6 +217,8 @@ export interface ClipStoreActions {
   clearUnpinned(): Promise<void>;
   /** 键盘 Ctrl+Delete：第一次只提示，3 秒内再按一次才执行（与设置页的两次点击确认对齐）。 */
   pressClearUnpinned(): void;
+  /** 撤销清空未收藏的待确认状态和计时器，供窗口失焦等场景调用。 */
+  cancelConfirmClear(): void;
   clearAll(): Promise<void>;
   /** 拉回收站第一页（替换列表）。 */
   loadTrash(): Promise<void>;
@@ -398,6 +409,46 @@ let loadSeq = 0;
 let toastSeq = 0;
 let unsubscribers: (() => void)[] = [];
 
+function cancelQueryTimer(): void {
+  if (queryTimer !== null) clearTimeout(queryTimer);
+  queryTimer = null;
+}
+
+/** 切换上下文时把确认状态与新视图或筛选一起写入。 */
+function resetClearConfirmation() {
+  if (confirmTimer !== null) clearTimeout(confirmTimer);
+  confirmTimer = null;
+  return { confirmClear: false };
+}
+
+/** 从输入变化这一刻起，旧首屏和分页请求都不能再写回，旧行也不能继续翻页。 */
+function invalidateSearch() {
+  loadSeq += 1;
+  return {
+    ...resetClearConfirmation(),
+    searchPending: true,
+    searchError: null,
+    loading: false,
+    hasMore: false,
+    selectedId: null,
+    selectedIds: [],
+    mergeHint: null,
+  };
+}
+
+/** 乐观更新失败时只回滚同一轮查询，避免旧快照覆盖新结果或把失败时清掉的行放回去。 */
+function snapshotItems() {
+  const { items: before, searchPending } = useClipStore.getState();
+  const seq = loadSeq;
+  return {
+    before,
+    rollback() {
+      if (searchPending || seq !== loadSeq || useClipStore.getState().searchError !== null) return;
+      useClipStore.setState({ items: before });
+    },
+  };
+}
+
 /** 收起撤销窗口：清定时器 + 丢掉待撤销的 id（幂等）。 */
 function clearUndoWindow(): void {
   if (undoWindowTimer) {
@@ -436,6 +487,8 @@ function initialState(): ClipStoreState {
     hasMore: false,
     total: 0,
     loading: false,
+    searchPending: false,
+    searchError: null,
     settings: { ...DEFAULT_SETTINGS },
     ghost: { ...INITIAL_GHOST },
     capabilities: { ...INITIAL_CAPABILITIES },
@@ -465,54 +518,53 @@ function initialState(): ClipStoreState {
 /** 重置到初始状态：单测每个用例之间调用，保证用例互不影响。 */
 export function resetClipStore(): void {
   unbindClipStore();
-  if (queryTimer) {
-    clearTimeout(queryTimer);
-    queryTimer = null;
-  }
-  if (confirmTimer) {
-    clearTimeout(confirmTimer);
-    confirmTimer = null;
-  }
+  cancelQueryTimer();
+  resetClearConfirmation();
   if (undoWindowTimer) {
     clearTimeout(undoWindowTimer);
     undoWindowTimer = null;
   }
-  loadSeq = 0;
+  loadSeq += 1;
   useClipStore.setState(initialState());
 }
 
 export const useClipStore = create<ClipStore>((set, get) => ({
   ...initialState(),
 
-  setView: (view) => set({ view }),
+  setView: (view) => {
+    if (view !== get().view) set({ view, ...resetClearConfirmation() });
+  },
 
-  openOptimize: (text) => set({ view: 'optimize', optimizeSource: text }),
+  openOptimize: (text) => set({ view: 'optimize', optimizeSource: text, ...resetClearConfirmation() }),
 
-  closeOptimize: () => set({ view: 'list', optimizeSource: '' }),
+  closeOptimize: () => set({ view: 'list', optimizeSource: '', ...resetClearConfirmation() }),
 
-  openAssist: (text) => set({ view: 'assist', assistSource: text }),
+  openAssist: (text) => set({ view: 'assist', assistSource: text, ...resetClearConfirmation() }),
 
-  closeAssist: () => set({ view: 'list', assistSource: '' }),
+  closeAssist: () => set({ view: 'list', assistSource: '', ...resetClearConfirmation() }),
 
-  openSnippets: () => set({ view: 'snippets' }),
+  openSnippets: () => get().setView('snippets'),
 
-  openOrganize: () => set({ view: 'organize' }),
+  openOrganize: () => get().setView('organize'),
 
-  closeOrganize: () => set({ view: 'list' }),
+  closeOrganize: () => get().setView('list'),
 
-  setMode: (mode) => set({ mode }),
+  setMode: (mode) => {
+    if (mode !== get().mode) set({ mode, ...resetClearConfirmation() });
+  },
 
   setKind: (kind) => {
     if (get().kind === kind) return;
-    set({ kind, selectedIds: [], mergeHint: null });
+    set({ kind, ...invalidateSearch() });
     void get().load();
   },
 
   setQuery: (q) => {
-    // ★ 语法错误提示必须立刻可见：它跟着输入框走，等 300ms 防抖才更新会让人以为没反应。
-    //   请求本身仍然防抖（连打多次只发一次）。
-    set({ q, searchErrors: buildSearch(q).errors });
-    if (queryTimer) clearTimeout(queryTimer);
+    const state = get();
+    if (q === state.q && !state.searchPending && state.searchError === null) return;
+    // 语法提示跟着输入框走，只有请求本身防抖。
+    cancelQueryTimer();
+    set({ ...invalidateSearch(), q, searchErrors: buildSearch(q).errors });
     queryTimer = setTimeout(() => {
       queryTimer = null;
       void get().load();
@@ -520,15 +572,26 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   setTagFilter: (tags) => {
-    // 与 setKind 同一套理由：条件变了，旧的选中行可能已经不在列表里了。
-    set({ tagFilter: [...tags], selectedIds: [], mergeHint: null });
+    set({ tagFilter: [...tags], ...invalidateSearch() });
     void get().load();
   },
 
   setFolderFilter: (folderId) => {
-    // ★ 三个分支分开写（不写成 folderFilter: folderId 的简写）：null 是「只看未归类」这个
-    //   真实条件，不是"没给值"。set 里原样存下，由 listQuery 负责保真到 ListQuery。
-    set({ folderFilter: folderId, selectedIds: [], mergeHint: null });
+    set({ folderFilter: folderId, ...invalidateSearch() });
+    void get().load();
+  },
+
+  clearFilters: () => {
+    if (!canClearFilters(get())) return;
+    // 合并重置，避免各个 setter 依次发出中间条件的查询。load 会取消搜索防抖。
+    set({
+      ...invalidateSearch(),
+      kind: 'all',
+      q: '',
+      searchErrors: [],
+      tagFilter: [],
+      folderFilter: undefined,
+    });
     void get().load();
   },
 
@@ -541,6 +604,8 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   load: async () => {
+    // 切筛选或主动刷新已包含当前搜索词，不再等防抖计时器重复请求。
+    cancelQueryTimer();
     const seq = ++loadSeq;
     set({ loading: true });
     try {
@@ -554,14 +619,15 @@ export const useClipStore = create<ClipStore>((set, get) => ({
         ? await platform.items
             .searchPage(query)
             .then((r) => [r.items, r.total] as const)
-            .catch(() =>
+            .catch((err) => {
+              if (seq !== loadSeq) throw err;
               // searchPage 拿不到（老 preload / 非 Electron 平台）→ 原样退回旧的两条调用，
               // 不让"少一条新通道"把整页搜索拖垮。
-              Promise.all([
+              return Promise.all([
                 platform.items.list(query),
                 platform.items.count(query).catch(() => -1),
-              ])
-            )
+              ]);
+            })
         : await Promise.all([
             platform.items.list(query),
             // 取不到总数就退回已加载条数（宁可少一个准确数字，也不让整页加载失败）。
@@ -578,11 +644,24 @@ export const useClipStore = create<ClipStore>((set, get) => ({
         selectedIds: kept,
         selectedId: kept[0] ?? null,
         loading: false,
+        searchPending: false,
+        searchError: null,
       });
     } catch (err) {
       if (seq !== loadSeq) return;
-      set({ loading: false, hasMore: false, total: 0 });
-      get().toast(errorText(err), 'error');
+      const searchError = errorText(err) || '未能刷新结果';
+      set({
+        items: [],
+        selectedId: null,
+        selectedIds: [],
+        mergeHint: null,
+        hasMore: false,
+        total: 0,
+        loading: false,
+        searchPending: false,
+        searchError,
+      });
+      get().toast(searchError, 'error');
     }
   },
 
@@ -629,6 +708,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
       set({ selectedId: null, selectedIds: [], mergeHint: null });
       return;
     }
+    if (get().searchPending || get().searchError !== null) return;
     const multi = opts?.multi ?? false;
     if (!multi) {
       set({ selectedId: id, selectedIds: [id], mergeHint: null });
@@ -640,13 +720,15 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   moveSelection: (delta) => {
-    const { items, selectedIds } = get();
-    if (items.length === 0) return;
+    const { items, selectedIds, settings, searchPending, searchError, loading } = get();
+    if (searchPending || searchError !== null || loading || items.length === 0) return;
+    const order = visibleOrderIds(items, settings.listLayout) ?? items.map((it) => it.id);
+    if (order.length === 0) return;
     const currentId = selectedIds[0] ?? null;
-    const index = currentId ? items.findIndex((it) => it.id === currentId) : -1;
-    const nextIndex = Math.min(items.length - 1, Math.max(0, index < 0 ? (delta > 0 ? 0 : items.length - 1) : index + delta));
-    const target = items[nextIndex];
-    if (target) set({ selectedId: target.id, selectedIds: [target.id], mergeHint: null });
+    const index = currentId ? order.indexOf(currentId) : -1;
+    const nextIndex = Math.min(order.length - 1, Math.max(0, index < 0 ? (delta > 0 ? 0 : order.length - 1) : index + delta));
+    const targetId = order[nextIndex];
+    if (targetId) get().select(targetId);
   },
 
   setHovered: (id) => set({ hoveredId: id }),
@@ -706,28 +788,28 @@ export const useClipStore = create<ClipStore>((set, get) => ({
       set({ folders: await getPlatform().folders.remove(id) });
       // ★ 里面的记录回未归类：列表内容真的变了，必须重载。
       //   若当前正停在这个文件夹上，不重置筛选就只剩一张空列表，用户会以为数据丢了。
-      if (get().folderFilter === id) set({ folderFilter: undefined });
-      void get().load();
+      if (get().folderFilter === id) get().setFolderFilter(undefined);
+      else void get().load();
     } catch (err) {
       get().toast(errorText(err), 'error');
     }
   },
 
   setItemTags: async (id, tags) => {
-    const before = get().items;
+    const { before, rollback } = snapshotItems();
     const next = before.map((it) => (it.id === id ? { ...it, tags: [...tags] } : it));
     // 乐观更新：标签面板点一下就关，等 IPC 回来再变会顿一下；失败回滚。
     set({ items: next });
     try {
       await getPlatform().items.setTags(id, tags);
     } catch (err) {
-      set({ items: before });
+      rollback();
       get().toast(errorText(err), 'error');
     }
   },
 
   setItemFolder: async (id, folderId) => {
-    const before = get().items;
+    const { before, rollback } = snapshotItems();
     /**
      * ★ 这里只改本地那一条的 folderId，**不**按当前筛选把它摘掉。
      * 原因：按文件夹筛选时，「改完可能已不属于当前筛选」要靠主进程广播的 itemsChanged
@@ -742,7 +824,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     try {
       await getPlatform().items.setFolder(id, folderId);
     } catch (err) {
-      set({ items: before });
+      rollback();
       get().toast(errorText(err), 'error');
     }
   },
@@ -814,14 +896,14 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   togglePin: async (id) => {
-    const before = get().items;
+    const { before, rollback } = snapshotItems();
     const next = before.map((it) => (it.id === id ? { ...it, pinned: !it.pinned } : it));
     // 乐观更新：星标立刻翻面、收藏项立刻置顶；失败再回滚。
     set({ items: sortItems(next) });
     try {
       await getPlatform().items.togglePin(id);
     } catch (err) {
-      set({ items: before });
+      rollback();
       get().toast(errorText(err), 'error');
     }
   },
@@ -829,7 +911,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   remove: async (id) => {
     const ids = Array.isArray(id) ? id : [id];
     if (ids.length === 0) return;
-    const before = get().items;
+    const { before, rollback } = snapshotItems();
     const gone = new Set(ids);
     const kept = get().selectedIds.filter((x) => !gone.has(x));
     set({
@@ -842,7 +924,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     try {
       for (const one of ids) await getPlatform().items.remove(one);
     } catch (err) {
-      set({ items: before });
+      rollback();
       get().toast(errorText(err), 'error');
       return;
     }
@@ -895,7 +977,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   openTrash: async () => {
-    set({ view: 'trash' });
+    get().setView('trash');
     await get().loadTrash();
   },
 
@@ -972,8 +1054,9 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   pasteSelected: async () => {
-    const { selectedIds, items } = get();
-    const id = selectedIds[0] ?? items[0]?.id;
+    const { selectedIds, items, settings, searchPending, searchError, loading } = get();
+    if (searchPending || searchError !== null || loading) return;
+    const id = selectedIds[0] ?? visibleOrderIds(items, settings.listLayout)?.[0] ?? items[0]?.id;
     if (!id) return;
     try {
       const result = await getPlatform().items.paste(id);
@@ -1015,12 +1098,12 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     }
   },
 
+  cancelConfirmClear: () => {
+    if (get().confirmClear || confirmTimer !== null) set(resetClearConfirmation());
+  },
+
   clearUnpinned: async () => {
-    if (confirmTimer) {
-      clearTimeout(confirmTimer);
-      confirmTimer = null;
-    }
-    set({ confirmClear: false });
+    get().cancelConfirmClear();
     try {
       await getPlatform().items.clearUnpinned();
       await get().load();
@@ -1039,7 +1122,8 @@ export const useClipStore = create<ClipStore>((set, get) => ({
       return;
     }
     set({ confirmClear: true });
-    get().toast('再按一次 Ctrl+Delete 清空未收藏（3 秒内有效）', 'warn');
+    const filtered = canClearFilters(get());
+    get().toast(clearUnpinnedConfirmText({ filtered, trashLimit: get().settings.trashLimit }), 'warn');
     if (confirmTimer) clearTimeout(confirmTimer);
     confirmTimer = setTimeout(() => {
       confirmTimer = null;
@@ -1203,6 +1287,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   setMergeHint: (hint) => set({ mergeHint: hint }),
 
   applyBurstHint: (ids, count) => {
+    if (get().searchPending || get().searchError !== null) return;
     // 只保留还在列表里的 id（期间可能被删 / 被搜索过滤掉）。
     const known = new Set(get().items.map((it) => it.id));
     const kept = (Array.isArray(ids) ? ids : []).filter((id) => known.has(id));
@@ -1245,14 +1330,14 @@ export function bindClipStore(): () => void {
       if (wasActive && !ghost.active) get().toast(GHOST_RESUME_TOAST, 'ok');
     }),
     platform.app.onMode((mode) => {
-      set({ mode });
+      get().setMode(mode);
     }),
     platform.items.onBurstHint((hint) => {
       get().applyBurstHint(hint?.ids ?? [], hint?.count ?? 0);
     }),
     platform.app.onNavigate((target) => {
       // 托盘「设置…」与热键唤出：切视图；词云要先拉数据（spec §6.9）。
-      set({ view: target });
+      get().setView(target);
       if (target === 'wordcloud') void get().loadWordCloud();
     }),
     // ★ 主进程主动推的提示（恢复遇重复 / 删盘失败 / 导入汇总）。

@@ -6,9 +6,12 @@ import { SEARCH_SYNTAX_HINTS, formatSearchErrors, looksLikeAdvancedQuery } from 
 import { fadeMotion, useRespectReducedMotion } from './motion';
 import { cn } from './util';
 
+const actionClass =
+  'flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-surface-2 hover:text-ink';
+
 /**
  * 顶部搜索框（spec §6.3）。
- * 输入交给 store 的 setQuery（300ms 防抖），这里只负责输入体验：
+ * 输入交给 store 的 setQuery（120ms 防抖），这里只负责输入体验：
  * ↓ 从搜索框跳到列表。Esc 不在这里管，交给全局键盘表（见 keymap.ts）。
  * 用 forwardRef 把真实 input 暴露给 App，Ctrl+F 才能直接聚焦。
  *
@@ -22,10 +25,11 @@ export const SearchBar = forwardRef<
     value: string;
     onChange: (value: string) => void;
     onArrowDown?: () => void;
+    onEnter?: () => void;
     placeholder?: string;
     className?: string;
   }
->(function SearchBar({ value, onChange, onArrowDown, placeholder = '搜索剪贴板…', className }, ref) {
+>(function SearchBar({ value, onChange, onArrowDown, onEnter, placeholder = '搜索剪贴板…', className }, ref) {
   const errors = useMemo(() => parseSearch(value).errors, [value]);
   const errorText = formatSearchErrors(errors);
   // P3 动效层（e 项）：搜索语法提示（?）进出。动机：用户打出 re:/AND 这类高级语法时
@@ -38,7 +42,8 @@ export const SearchBar = forwardRef<
   return (
     <div
       className={cn(
-        'cc-no-drag flex h-[34px] items-center gap-tight rounded-input border border-line bg-surface px-snug transition-colors focus-within:border-primary',
+        'cc-no-drag flex h-[34px] min-w-0 items-center gap-tight rounded-input border border-line bg-surface px-snug transition-colors',
+        'focus-within:border-primary focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary',
         className,
       )}
     >
@@ -51,9 +56,15 @@ export const SearchBar = forwardRef<
         spellCheck={false}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'ArrowDown') {
             event.preventDefault();
             onArrowDown?.();
+            if (onArrowDown) event.stopPropagation();
+          } else if (event.key === 'Enter' && onEnter) {
+            event.preventDefault();
+            event.stopPropagation();
+            onEnter();
           }
           // ★ Esc 不在这里处理：全局键盘表（keymap.ts）是唯一所有者。
           //   这里以前也接一次 Esc 并调 onEscape，与全局那条叠成"一次按键关两次"（BL-1），
@@ -70,7 +81,7 @@ export const SearchBar = forwardRef<
             type="button"
             title={SEARCH_SYNTAX_HINTS.join('\n')}
             aria-label="搜索语法速查"
-            className="shrink-0 rounded-full p-[2px] text-ink-3 hover:bg-surface-2 hover:text-ink-2"
+            className={actionClass}
             {...fadeMotion(reduced)}
           >
             <HelpCircle size={13} aria-hidden />
@@ -86,8 +97,9 @@ export const SearchBar = forwardRef<
         <button
           type="button"
           title="清空搜索"
+          aria-label="清空搜索"
           onClick={() => onChange('')}
-          className="shrink-0 rounded-full p-[2px] text-ink-3 hover:bg-surface-2 hover:text-ink-2"
+          className={actionClass}
         >
           <X size={13} aria-hidden />
         </button>

@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COPIED_TOAST,
+  DEFAULT_THINKING,
   OPTIMIZE_MODES,
+  OPTIMIZE_THINKINGS,
   STOPPED_TOAST,
   beginStream,
+  canRunOptimize,
   clearDraft,
   copyFailedToast,
   copiedToast,
@@ -12,11 +15,112 @@ import {
   isValidRequestId,
   mergeDelta,
   newRequestId,
+  providerEndpointHost,
+  providerRecipient,
   saveDraft,
+  shouldSubmitOptimizeHotkey,
   stoppedToast,
   takeDraft,
+  takeDraftForSource,
+  tryBeginOptimize,
 } from './optimizeView';
-import type { OptimizeDraft } from './optimizeView';
+import type { OptimizeDraft, OptimizeRunContext } from './optimizeView';
+
+describe('优化快捷键与执行条件', () => {
+  const ready: OptimizeRunContext = {
+    text: '当前原文',
+    hasModel: true,
+    hasScene: true,
+    historyOpen: false,
+    loading: false,
+  };
+  const shortcut = { key: 'Enter', ctrlKey: true };
+
+  it('仅接受单次 Ctrl+Enter', () => {
+    expect(canRunOptimize(ready)).toBe(true);
+    expect(shouldSubmitOptimizeHotkey(shortcut, ready)).toBe(true);
+  });
+
+  it.each([
+    { key: 'Enter' },
+    { key: 'Enter', metaKey: true },
+    { key: ' ', ctrlKey: true },
+    { ...shortcut, metaKey: true },
+    { ...shortcut, altKey: true },
+    { ...shortcut, shiftKey: true },
+    { ...shortcut, repeat: true },
+    { ...shortcut, isComposing: true },
+    { ...shortcut, keyCode: 229 },
+  ])('不接管普通输入、重复键、组合输入和其他组合键 %o', (event) => {
+    expect(shouldSubmitOptimizeHotkey(event, ready)).toBe(false);
+  });
+
+  it.each([
+    { text: '' },
+    { text: '  \n\t ' },
+    { hasModel: false },
+    { hasScene: false },
+    { historyOpen: true },
+    { loading: true },
+  ])('按钮和快捷键都禁用 %o', (overrides) => {
+    const ctx = { ...ready, ...overrides };
+    expect(canRunOptimize(ctx)).toBe(false);
+    expect(shouldSubmitOptimizeHotkey(shortcut, ctx)).toBe(false);
+  });
+
+  it('同一轮同步连按只启动一次，停止后允许重试且旧增量失效', () => {
+    const activeRequest = { current: null as string | null };
+    const optimize = vi.fn();
+    const run = () => {
+      const stream = tryBeginOptimize(activeRequest);
+      if (stream) optimize(stream.requestId);
+    };
+    run();
+    const first = activeRequest.current;
+    run();
+    expect(optimize).toHaveBeenCalledTimes(1);
+    expect(activeRequest.current).toBe(first);
+    activeRequest.current = endStream();
+    run();
+    expect(optimize).toHaveBeenCalledTimes(2);
+    expect(activeRequest.current).not.toBe(first);
+    expect(mergeDelta('新输出', { requestId: first ?? '', text: '旧输出' }, activeRequest.current)).toBe('新输出');
+  });
+});
+
+describe('providerEndpointHost', () => {
+  it.each([
+    ['https://user:pass@AI.example:9443/private?secret=value#fragment', 'ai.example'],
+    ['http://localhost:11434/v1', 'localhost'],
+    ['https://[::1]:8443/path', '[::1]'],
+    ['  HTTPS://api.example/route  ', 'api.example'],
+  ])('仅显示主机 %s', (address, expected) => {
+    expect(providerEndpointHost(address)).toBe(expected);
+  });
+
+  it.each([
+    null,
+    undefined,
+    '',
+    'bad address?secret=value',
+    'file:///private',
+    'ftp://user:pass@private',
+    'https:///',
+    'https:///private',
+    'https://user:pass@',
+    'https://user\\name@private',
+  ])(
+    '无效地址给出固定提示且不回显原文 %s',
+    (address) => {
+      expect(providerEndpointHost(address)).toBe('服务地址无效，请检查配置');
+    },
+  );
+
+  it('服务名与模型和主机一起展示', () => {
+    expect(providerRecipient({ name: '测试服务', model: '模型 A', baseUrl: 'https://ai.example/v1?secret' }))
+      .toBe('测试服务 · 模型 A · ai.example');
+  });
+});
 
 describe('degradedHint', () => {
   it('模型没按格式输出时给出黄色提示文案', () => {
@@ -41,6 +145,17 @@ describe('OPTIMIZE_MODES', () => {
     for (const label of labels) {
       expect(label.trim().length).toBeGreaterThan(0);
     }
+    expect(labels[0]).not.toBe(labels[1]);
+  });
+});
+
+describe('OPTIMIZE_THINKINGS', () => {
+  it('默认思维为 poteto，顺序为 poteto、standard 且 label 互异非空', () => {
+    expect(DEFAULT_THINKING).toBe('poteto');
+    expect(OPTIMIZE_THINKINGS.map((t) => t.key)).toEqual(['poteto', 'standard']);
+    const labels = OPTIMIZE_THINKINGS.map((t) => t.label);
+    expect(labels[0]?.trim().length).toBeGreaterThan(0);
+    expect(labels[1]?.trim().length).toBeGreaterThan(0);
     expect(labels[0]).not.toBe(labels[1]);
   });
 });
@@ -177,6 +292,64 @@ describe('草稿缓存', () => {
     expect(takeDraft()).toEqual(draft);
   });
 
+  it('打开另一条记录只保留手动恢复机会，新原文不受旧草稿覆盖', () => {
+    const oldDraft = draftOf({ thinking: 'standard' });
+    saveDraft(oldDraft);
+    const { restored, previous } = takeDraftForSource('新原文');
+    expect(restored).toBeNull();
+    expect(previous).toEqual(oldDraft);
+    expect(takeDraft()).toBeNull();
+  });
+
+  it.each(['原始提示词', ''])('同一来源或侧栏入口 %o 自动续写旧版草稿', (source) => {
+    const legacy = draftOf();
+    saveDraft(legacy);
+    const { restored, previous } = takeDraftForSource(source);
+    expect(previous).toBeNull();
+    expect(restored).toEqual(legacy);
+    expect(restored?.thinking ?? DEFAULT_THINKING).toBe('poteto');
+  });
+
+  it('从空白面板写下的草稿不能覆盖新记录', () => {
+    const typed = draftOf({ source: '', input: '手动输入' });
+    saveDraft(typed);
+    expect(takeDraftForSource('新原文')).toEqual({ restored: null, previous: typed });
+  });
+
+  it('临时切页再回来，仍能主动恢复上一份草稿', () => {
+    const earlier = draftOf({ source: '甲', input: '甲的修改' });
+    const current = draftOf({ source: '乙', input: '乙的修改' });
+    saveDraft(current, earlier);
+    expect(takeDraftForSource('乙')).toEqual({ restored: current, previous: earlier });
+    expect(takeDraftForSource('乙')).toEqual({ restored: null, previous: null });
+  });
+
+  it('只从同一来源恢复，清空后两份草稿一起消失', () => {
+    const earlier = draftOf({ source: '甲', input: '甲的修改' });
+    const current = draftOf({ source: '乙', input: '乙的修改' });
+    saveDraft(current, earlier);
+    expect(takeDraftForSource('甲')).toEqual({ restored: earlier, previous: current });
+    saveDraft(current, earlier);
+    expect(takeDraftForSource('丙')).toEqual({ restored: null, previous: current });
+    saveDraft(current, earlier);
+    clearDraft();
+    expect(takeDraftForSource('甲')).toEqual({ restored: null, previous: null });
+  });
+
+  it('saveDraft 与 takeDraft 往返一致（含 thinking，且兼容缺省 thinking 的旧草稿）', () => {
+    const withPoteto = draftOf({ thinking: 'poteto' });
+    saveDraft(withPoteto);
+    expect(takeDraft()).toEqual(withPoteto);
+
+    const withStandard = draftOf({ thinking: 'standard' });
+    saveDraft(withStandard);
+    expect(takeDraft()).toEqual(withStandard);
+
+    const legacy = draftOf();
+    saveDraft(legacy);
+    expect(takeDraft()).toEqual(legacy);
+  });
+
   it('takeDraft 取过一次后就变 null', () => {
     saveDraft(draftOf());
     expect(takeDraft()).not.toBeNull();
@@ -204,6 +377,9 @@ describe('草稿缓存', () => {
       [],
       {},
       { ...good, mode: 'other' },
+      { ...good, thinking: 'other' },
+      { ...good, thinking: 123 },
+      { ...good, thinking: null },
       { ...good, notes: 'not-an-array' },
       { ...good, notes: [1, 2] },
       { ...good, input: 1 },

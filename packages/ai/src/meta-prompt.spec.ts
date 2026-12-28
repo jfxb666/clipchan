@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMetaPrompt, type TargetMode } from './meta-prompt';
+import { buildMetaPrompt, type TargetMode, type ThinkingMode } from './meta-prompt';
 import type { Scene } from './scenes';
 
 const SCENE: Scene = {
@@ -13,12 +13,18 @@ const SCENE: Scene = {
 /** 用户原文（很长，任何一处完整复述都会被断言抓到）。 */
 const TEXT = '帮我看看这个方案行不行，下周要给老板汇报，我担心预算和排期这两块说不清楚。';
 
-function build(mode: TargetMode, extra?: string) {
-  return buildMetaPrompt({ text: TEXT, scene: SCENE, mode, ...(extra === undefined ? {} : { extra }) });
+function build(mode: TargetMode, extra?: string, thinking?: ThinkingMode, scene: Scene = SCENE) {
+  return buildMetaPrompt({
+    text: TEXT,
+    scene,
+    mode,
+    ...(extra === undefined ? {} : { extra }),
+    ...(thinking === undefined ? {} : { thinking }),
+  });
 }
 
-function userContent(mode: TargetMode, extra?: string): string {
-  const messages = build(mode, extra);
+function userContent(mode: TargetMode, extra?: string, thinking?: ThinkingMode, scene: Scene = SCENE): string {
+  const messages = build(mode, extra, thinking, scene);
   const user = messages.find((m) => m.role === 'user');
   return user?.content ?? '';
 }
@@ -83,5 +89,33 @@ describe('buildMetaPrompt', () => {
       expect(joined(mode)).toContain('<optimized>');
       expect(joined(mode)).toContain('<notes>');
     }
+  });
+
+  it('poteto 思维透镜在 user / system 模式下与 standard 不同，并叠加反空话、根因、Non-goals、验证判据与 [待确认]', () => {
+    for (const mode of ['user', 'system'] as const) {
+      const standard = userContent(mode, undefined, 'standard');
+      const poteto = userContent(mode, undefined, 'poteto');
+      expect(poteto).not.toBe(standard);
+      expect(poteto).toContain('十年经验');
+      expect(poteto).toContain('赋能');
+      expect(poteto).toContain('闭环');
+      expect(poteto).toContain('根因');
+      expect(poteto).toContain('Non-goals');
+      expect(poteto).toContain('验证');
+      expect(poteto).toContain('[待确认]');
+      expect(poteto).toContain('最多 5 条');
+      expect(poteto).toContain('<optimized>');
+      expect(poteto).toContain('<notes>');
+    }
+    expect(userContent('system', undefined, 'poteto')).not.toContain(TEXT);
+    expect(userContent('user', undefined, 'poteto')).toContain(TEXT);
+  });
+
+  it('scene.id 为 poteto 时即使省略 thinking 也自动启用土豆姐思维结构', () => {
+    const potetoScene: Scene = { ...SCENE, id: 'poteto', name: '土豆姐思维（pstack）' };
+    const content = userContent('user', undefined, undefined, potetoScene);
+    expect(content).toContain('土豆姐思维');
+    expect(content).toContain('Non-goals');
+    expect(content).toContain('[待确认]');
   });
 });

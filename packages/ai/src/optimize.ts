@@ -1,4 +1,4 @@
-import { buildMetaPrompt, type TargetMode } from './meta-prompt';
+import { buildMetaPrompt, type TargetMode, type ThinkingMode } from './meta-prompt';
 import type { Scene } from './scenes';
 import type { ChatMessage, ProviderAdapter, ProviderConfig } from './types';
 
@@ -13,6 +13,7 @@ export interface OptimizeInput {
   scene: Scene;
   mode: TargetMode;
   extra?: string;
+  thinking?: ThinkingMode;
   /** 调用方（主进程）可传入 AbortSignal；本轮不做取消通道，只透传。 */
   signal?: AbortSignal;
   /** 覆盖默认超时（测试用）。 */
@@ -91,6 +92,7 @@ export async function optimize(
     scene: input.scene,
     mode: input.mode,
     ...(input.extra === undefined ? {} : { extra: input.extra }),
+    ...(input.thinking === undefined ? {} : { thinking: input.thinking }),
   });
 
   const opts = {

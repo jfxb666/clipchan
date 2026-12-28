@@ -14,7 +14,7 @@ export interface ToastItem {
 
 const TONE_CLASS: Record<ToastTone, string> = {
   ok: 'bg-surface text-ink border-line',
-  warn: 'bg-accent-soft text-accent border-accent-soft',
+  warn: 'bg-accent-soft text-danger border-accent-soft',
   error: 'bg-accent text-on-accent border-accent',
 };
 
@@ -27,7 +27,15 @@ const TONE_CLASS: Record<ToastTone, string> = {
  *   改成 div 之后：文案 + 关闭热区是一个 button，撤销按钮是它的**兄弟节点**，
  *   两个热区在 DOM 上彻底分开，不需要 stopPropagation 去救。
  */
-export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss?: (id: number) => void }) {
+export function Toast({
+  toast,
+  onDismiss,
+  className,
+}: {
+  toast: ToastItem;
+  onDismiss?: (id: number) => void;
+  className?: string;
+}) {
   const dismissible = Boolean(onDismiss);
   // P3 动效层（c 项）：toast 滑入滑出。动机：提示条从底部「冒出来」是状态出现的
   //   位置语义，进出场同一副面孔（y 8→0 + 淡入 200ms；退出反向 150ms）让用户能预期
@@ -41,6 +49,7 @@ export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss?: (id:
         // 进场交给 framer（riseMotion），不再挂 .cc-pop——两套进场动画会互相打架。
         'pointer-events-auto flex max-w-[420px] items-center gap-tight rounded-button border px-snug py-tight text-left text-[12px] leading-[1.6] shadow-panel',
         TONE_CLASS[toast.tone],
+        className,
       )}
       {...riseMotion(reduced)}
     >
@@ -93,7 +102,8 @@ export function ToastStack({
   return (
     <div
       className={cn(
-        'cc-no-drag pointer-events-none absolute bottom-comfortable left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-tight',
+        // 显式写出 comfortable 的 24px，方便 cn 合并调用方用于避让底栏的 bottom-* 类。
+        'cc-no-drag pointer-events-none absolute bottom-[24px] left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-tight',
         className,
       )}
     >

@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { firstRunTips, shouldShowFirstRun } from './firstRun';
+import { hasOrgFilter } from './organizeView';
 
 describe('shouldShowFirstRun', () => {
   it('有搜索词就不显示', () => {
@@ -21,6 +22,14 @@ describe('shouldShowFirstRun', () => {
     expect(shouldShowFirstRun('all', '', true)).toBe(false);
   });
 
+  it.each([
+    { name: '标签', tagFilter: ['工作'], folderFilter: undefined },
+    { name: '未归类', tagFilter: [], folderFilter: null },
+    { name: '指定文件夹', tagFilter: [], folderFilter: 'f1' },
+  ])('$name 筛空时，筛选后总数为零也不显示首次引导', (filters) => {
+    expect(shouldShowFirstRun('all', '', false, hasOrgFilter(filters))).toBe(false);
+  });
+
   it('不是「全部」分组就不显示：其它分组有自己的空状态文案', () => {
     expect(shouldShowFirstRun('image', '', false)).toBe(false);
     expect(shouldShowFirstRun('favorite', '', false)).toBe(false);
@@ -29,6 +38,7 @@ describe('shouldShowFirstRun', () => {
 
   it('全部满足（全部页 + 无搜索词 + 一条记录都没有）才显示', () => {
     expect(shouldShowFirstRun('all', '', false)).toBe(true);
+    expect(shouldShowFirstRun('all', '', false, false)).toBe(true);
   });
 });
 

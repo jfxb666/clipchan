@@ -24,7 +24,7 @@ import type { AiDeps, AiKv } from './ai';
 import { ENC_PREFIX, createSecretBox } from './keyvault';
 import type { SecretCrypto } from './keyvault';
 
-const FULL_KEY = 'sk-ant-api03-abcdefghijklmnop';
+const FULL_KEY = 'demo-key-placeholder-0123456789';
 
 /** 内存 KV：形状与 db.ts 的两个访问器逐字一致。 */
 function fakeKv(seed: Record<string, unknown> = {}): AiKv & { store: Map<string, unknown> } {
@@ -207,7 +207,7 @@ describe('ai IPC 主进程桥', () => {
     expect(Object.prototype.hasOwnProperty.call(p, 'apiKey')).toBe(false);
     expect(p.hasKey).toBe(true);
     expect(p.keyMask).toBe(maskKey(FULL_KEY));
-    expect(p.keyMask).toBe('sk-…mnop');
+    expect(p.keyMask).toBe('dem…6789');
     expect(JSON.stringify(list)).not.toContain(FULL_KEY);
   });
 
@@ -255,6 +255,63 @@ describe('ai IPC 主进程桥', () => {
     expect(last[1]).toBe('你是资深编辑，请把这段改清楚。');
     expect(last[1]).not.toContain('<optimized>');
     expect(last[1]).not.toContain('<notes>');
+  });
+
+  it('scenes 只投影 id/name/description，且包含 poteto 在内的 5 个内置场景', async () => {
+    const { api } = makeAi();
+    const list = await api.scenes();
+    expect(list).toHaveLength(5);
+    expect(list.map((s) => s.id)).toContain('poteto');
+    for (const scene of list) {
+      expect(Object.keys(scene).sort()).toEqual(['description', 'id', 'name']);
+    }
+  });
+
+  it('optimize 仅透传合法 thinking，非法值安全回落为 undefined', async () => {
+    const spyOptimize = vi.fn<AiDeps['optimize']>(async () => ({
+      optimized: '结果',
+      notes: [],
+      degraded: false,
+    }));
+    const kv = fakeKv();
+    const api = createAi({
+      kv,
+      adapterFor: () => fakeAdapter(),
+      optimize: spyOptimize,
+      assist: fakeAssist(),
+    });
+    await api.saveProvider(row({ apiKey: FULL_KEY }));
+
+    await api.optimize({
+      providerId: 'p1',
+      text: '修搜索卡顿',
+      sceneId: 'general',
+      mode: 'user',
+      thinking: 'poteto',
+      requestId: 'req-t1',
+    });
+    expect(spyOptimize.mock.calls[0]?.[3].thinking).toBe('poteto');
+
+    await api.optimize({
+      providerId: 'p1',
+      text: '修搜索卡顿',
+      sceneId: 'general',
+      mode: 'user',
+      thinking: 'standard',
+      requestId: 'req-t2',
+    });
+    expect(spyOptimize.mock.calls[1]?.[3].thinking).toBe('standard');
+
+    await api.optimize({
+      providerId: 'p1',
+      text: '修搜索卡顿',
+      sceneId: 'general',
+      mode: 'user',
+      thinking: 'bogus' as never,
+      requestId: 'req-t3',
+    });
+    expect(spyOptimize.mock.calls[2]?.[3].thinking).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(spyOptimize.mock.calls[2]?.[3], 'thinking')).toBe(false);
   });
 
   it('requestId 为空时不接 onPreview：不发没有配对键的增量', async () => {

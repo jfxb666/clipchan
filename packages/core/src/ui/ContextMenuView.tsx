@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import { popMotion, useRespectReducedMotion } from './motion';
@@ -27,6 +27,11 @@ function firstEnabledIndex(items: MenuItem[]): number {
 
 export function ContextMenu({ x, y, items, onPick, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(
+    typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null),
+  );
+  const restoreFocusRef = useRef(false);
+  const submittedRef = useRef(false);
   const [active, setActive] = useState(() => firstEnabledIndex(items));
   // P3 动效层（a 项）：右键菜单弹出/退场。动机：菜单是瞬时出现的层级，200ms 的
   //   POP_IN（scale 0.96→1）给它一个「从点击处长出来」的方向感；退场由 App 层的
@@ -48,9 +53,31 @@ export function ContextMenu({ x, y, items, onPick, onClose }: ContextMenuProps) 
     menuRef.current?.focus();
   }, []);
 
+  useEffect(
+    () => () => {
+      if (restoreFocusRef.current && previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+    },
+    [],
+  );
+
+  const closeWithFocusRestore = useCallback(() => {
+    if (submittedRef.current) return;
+    restoreFocusRef.current = true;
+    onClose();
+  }, [onClose]);
+
+  const submit = useCallback((action: MenuAction) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    onPick(action);
+    onClose();
+  }, [onPick, onClose]);
+
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) onClose();
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) closeWithFocusRestore();
     };
     const onDismiss = () => onClose();
     document.addEventListener('mousedown', onPointerDown);
@@ -62,7 +89,7 @@ export function ContextMenu({ x, y, items, onPick, onClose }: ContextMenuProps) 
       window.removeEventListener('resize', onDismiss);
       window.removeEventListener('scroll', onDismiss, true);
     };
-  }, [onClose]);
+  }, [closeWithFocusRestore]);
 
   useEffect(() => {
     const move = (step: number) => {
@@ -78,28 +105,36 @@ export function ContextMenu({ x, y, items, onPick, onClose }: ContextMenuProps) 
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        event.stopPropagation();
+        closeWithFocusRestore();
         return;
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
+        event.stopPropagation();
         move(event.key === 'ArrowDown' ? 1 : -1);
         return;
       }
       if (event.key === 'Enter') {
         const item = items[active];
-        if (!item || item.disabled) return;
         event.preventDefault();
-        onPick(item.action);
-        onClose();
+        event.stopPropagation();
+        if (!item || item.disabled) return;
+        submit(item.action);
+        return;
       }
+      // A menu owns the keyboard while open. Swallow list shortcuts such as
+      // Delete and 1-9 even when focus has moved to the window.
+      event.preventDefault();
+      event.stopPropagation();
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, items, onPick, onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [active, items, closeWithFocusRestore, submit]);
 
   // ★ 退出动画期间（App 已置 menu=null、本组件靠 AnimatePresence 冻结重放）：Esc/点外
   //   的监听还挂着，但 onClose 落在 setMenu(null) 上是空操作，不会二次触发任何关闭。
@@ -124,8 +159,7 @@ export function ContextMenu({ x, y, items, onPick, onClose }: ContextMenuProps) 
           }}
           onClick={() => {
             if (item.disabled) return;
-            onPick(item.action);
-            onClose();
+            submit(item.action);
           }}
           className={cn(
             'flex h-8 w-full items-center justify-between gap-tight px-snug text-left text-[12px] transition-colors',

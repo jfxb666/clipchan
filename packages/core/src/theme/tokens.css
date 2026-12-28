@@ -7,26 +7,24 @@
  *   tailwind.config 的 darkMode:['selector','[data-theme="dark"]'] 仅作为
  *   dark: 变体的兜底开关保留，当前组件层 0 处 dark: 用法 —— 若出现请视为回潮。
  *
- * ★ 对比度（WCAG，本文件值与注释必须互相印证）：
- *   浅色正文 text 13.49:1 / 次级 text-2 5.10:1 —— 均 ≥4.5 达 AA；
- *   深色正文 13.46:1 / 次级 7.61:1 —— 达 AA。
- *   三级 text-3（占位符、弱提示）浅 2.61 / 深 3.91：刻意保持「退后」的视觉层级，
- *   未到 4.5，列为 P2（调亮会破坏层级感，需要连排版一起重排）。
+ * ★ 卡片实底 surface 上 text / text-2 / text-3 的对比度：
+ *   浅色 13.72 / 6.87 / 5.96，深色 13.46 / 7.61 / 6.28。
+ *   badges.spec.tsx 还校验 surface-2、primary-soft、accent-soft，不含玻璃透底。
  */
 :root {
   --cc-bg: #FEFBF4;
   --cc-surface: #FFFDF8;
   --cc-surface-2: #F7F1E6;
   --cc-text: #3C2814;
-  --cc-text-2: #8C6450;
-  --cc-text-3: #B49A85;
+  --cc-text-2: #755140;
+  --cc-text-3: #6E6054;
   --cc-primary: #446971;
   --cc-primary-soft: #E4EEF0;
   --cc-accent: #81271E;
   --cc-accent-soft: #F3E0DC;
   --cc-warm: #C8A078;
   --cc-pink: #DCB4A0;
-  /* 彩色底上的文字/图标：主按钮、警示按钮的标签。浅深两主题同取暖白。 */
+  /* 彩色底上的文字/图标：主按钮、警示按钮的标签。 */
   --cc-on-primary: #FFFDF8; /* on #446971 = 5.89:1 (AA) */
   --cc-on-accent: #FFF6F3;  /* on #81271E = 8.80:1 (AA) */
   --cc-danger: #B3382B;     /* on #FFFDF8 = 5.87:1 (AA)；替换原 text-red-400（浅色下仅 2.72:1） */
@@ -81,13 +79,10 @@
   --cc-surface-2: #352B22;
   --cc-text: #F5EDE1;
   --cc-text-2: #C4B2A0;
-  --cc-text-3: #8E7C6B;
+  --cc-text-3: #B4A18F;
   --cc-primary: #7FA8B0;
   --cc-primary-soft: #26363A;
-  /* accent #C25A4E → #B55448（P1 唯一一次动现有色值）：原值是中调红，任何浅色文字
-   * 压上去最高只有 4.32:1（纯 #fff）到不了 AA；#B55448 色相不变、ΔRGB≈(13,6,5)，
-   * 配 --cc-on-accent 达 4.56:1。代价：accent 当文字用时对比从 3.62 降到 3.22（本来就
-   * 不到 4.5，P2 单独处理 accent 文字变体）。 */
+  /* accent 保留为实底，搭配 on-accent。accent-soft 上的警示文字改用 danger（6.24:1）。 */
   --cc-accent: #B55448;
   --cc-accent-soft: #3A241F;
   --cc-warm: #C8A078;
@@ -124,7 +119,7 @@
     --cc-surface-2: #352B22;
     --cc-text: #F5EDE1;
     --cc-text-2: #C4B2A0;
-    --cc-text-3: #8E7C6B;
+    --cc-text-3: #B4A18F;
     --cc-primary: #7FA8B0;
     --cc-primary-soft: #26363A;
     --cc-accent: #B55448;
@@ -194,9 +189,33 @@ body {
 .cc-drag { -webkit-app-region: drag; }
 .cc-no-drag { -webkit-app-region: no-drag; }
 
+/* 兼容仍将 accent 同时用作文字的浅警示框，保留实底危险按钮的原配色。 */
+.bg-accent-soft.text-accent { color: var(--cc-danger); }
+
+/* 元信息可用按钮下方的空间。窄列图片卡让出首行，正文与时间在 64px 缩略图右侧。 */
+.cc-card { container-type: inline-size; }
+.cc-card-grid {
+  grid-template:
+    "badge preview actions" auto
+    "badge meta    meta"    1fr / auto minmax(0, 1fr) auto;
+}
+.cc-card-grid--image {
+  grid-template:
+    "badge thumb preview actions" auto
+    "badge thumb meta    meta"    minmax(0, 1fr) / auto auto minmax(0, 1fr) auto;
+}
+@container (max-width: 280px) {
+  .cc-card-grid--image {
+    grid-template:
+      "badge .       actions" auto
+      "thumb preview preview" auto
+      "thumb meta    meta"    minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  }
+}
+
 /*
  * 全局键盘焦点可见性（P2）。规范：2px 主色描边 + 2px 外移，两个主题都过 AA——
- *   浅色 #446971 on #FEFBF4 = 5.89:1，深色 #7FA8B0 on #1E1813 = 6.80:1（对非文本
+ *   浅色 #446971 on #FEFBF4 = 5.80:1，深色 #7FA8B0 on #1E1813 = 6.80:1（对非文本
  *   UI 只要求 3:1，这里是超额达标）。这是唯一的焦点环定义：按钮、开关、分段选项、
  *   列表行按钮等所有没写 outline-none 的可聚焦元素都吃这一条，组件层不必再各写一份。
  * ★ 故意放在 tokens.css（先于 Tailwind utilities 引入）：带 .outline-none 的文本输入框
@@ -258,11 +277,11 @@ body {
  * highlight.js token → 主题变量（v0.4.0 语法高亮）。
  * 一套规则吃两套主题：颜色全走 --cc-* 变量，深色主题下变量自己会换值，不必写两份。
  */
-.cc-hljs .hljs-keyword, .cc-hljs .hljs-selector-tag, .cc-hljs .hljs-literal { color: var(--cc-accent); }
+.cc-hljs .hljs-keyword, .cc-hljs .hljs-selector-tag, .cc-hljs .hljs-literal { color: var(--cc-text-2); font-weight: 600; }
 .cc-hljs .hljs-string, .cc-hljs .hljs-attr { color: var(--cc-primary); }
 .cc-hljs .hljs-comment { color: var(--cc-text-3); font-style: italic; }
-.cc-hljs .hljs-number, .cc-hljs .hljs-symbol { color: var(--cc-warm); }
+.cc-hljs .hljs-number, .cc-hljs .hljs-symbol { color: var(--cc-text-2); }
 .cc-hljs .hljs-title, .cc-hljs .hljs-function, .cc-hljs .hljs-built_in { color: var(--cc-primary); }
-.cc-hljs .hljs-type, .cc-hljs .hljs-variable { color: var(--cc-pink); }
+.cc-hljs .hljs-type, .cc-hljs .hljs-variable { color: var(--cc-text); }
 .cc-hljs .hljs-meta, .cc-hljs .hljs-params { color: var(--cc-text-2); }
-.cc-hljs .hljs-tag, .cc-hljs .hljs-name { color: var(--cc-accent); }
+.cc-hljs .hljs-tag, .cc-hljs .hljs-name { color: var(--cc-primary); }

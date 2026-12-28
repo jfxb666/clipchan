@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
@@ -7,13 +7,20 @@ import { highlightSegments } from './highlight';
 import { editTextActions } from './textEdit';
 import { fadeMotion, popMotion, useRespectReducedMotion } from './motion';
 import { cn } from './util';
+import { viewerContentState } from './viewer';
 
 /** 搜索命中片段样式：与 ClipCard 的 HIT_CLASS 同一套（accent-soft 底衬），改要两处一起改。 */
-const HIT_CLASS = 'rounded-sm bg-accent-soft px-0.5 text-accent';
+const HIT_CLASS = 'rounded-sm bg-accent-soft px-0.5 font-semibold text-ink';
+const ACTION_CLASS =
+  'min-h-8 rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors hover:border-line-strong hover:text-ink';
 
 export interface TextViewerProps {
   open: boolean;
   title: string;
+  /** 即使原图 URL 读取失败也保留图片模式。 */
+  kind?: 'text' | 'image';
+  /** 取全文失败后回退到卡片摘要，仅供阅读。 */
+  partial?: boolean;
   text?: string;
   imageUrl?: string;
   loading?: boolean;
@@ -38,12 +45,14 @@ export interface TextViewerProps {
 }
 
 /**
- * 全文 / 大图浮层。传 imageUrl 就是大图模式，否则按全文模式渲染。
+ * 全文 / 大图浮层。旧调用方省略 kind 时从 imageUrl 推断模式。
  * 破图用占位文案替代 <img> 的裂图标：缩略图生成失败时裂图标比一句提示更难懂。
  */
 export function TextViewer({
   open,
   title,
+  kind,
+  partial,
   text,
   imageUrl,
   loading,
@@ -54,6 +63,7 @@ export function TextViewer({
   onSaveAsSnippet,
   onClose,
 }: TextViewerProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   // ★ 历史条目不可变——编辑只是浮层里的暂存态：粘贴/存片段用的是「修改后的内容」，
   //   不回写历史条目本体；「取消编辑」直接丢弃暂存。
@@ -64,38 +74,62 @@ export function TextViewer({
   //   prefers-reduced-motion 时 popMotion/fadeMotion 退化为直接落位（无动画）。
   const reduced = useRespectReducedMotion();
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
-  // 每次新开浮层都回到只读态：上一条里没粘出去的暂存不该漏到这一条。
-  useEffect(() => {
-    if (open) setEditing(false);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    // 退出动画期间节点还在，不能在回到列表后再次 Tab 进去。
+    dialog.inert = !open;
+    if (open) dialog.focus({ preventScroll: true });
   }, [open]);
 
-  const isImage = typeof imageUrl === 'string' && imageUrl.length > 0;
-  const broken = isImage && failedUrl === imageUrl;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (event.key !== 'Tab' || !dialog) return;
+      // 正常 Tab 次序交给浏览器，只处理首尾循环和焦点暂时离开弹窗的情况。
+      const targets = dialog.querySelectorAll<HTMLElement>('button:enabled, textarea:enabled, [tabindex="0"]');
+      const first = targets[0] ?? dialog;
+      const last = targets[targets.length - 1] ?? dialog;
+      const active = document.activeElement;
+      if (active === dialog || !dialog.contains(active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
+  // 同一条也可能重新打开。新内容不能沿用上次的编辑暂存或破图状态。
+  useLayoutEffect(() => {
+    setEditing(false);
+    setDraft('');
+    setFailedUrl(null);
+  }, [open, loading, kind, text, imageUrl, partial]);
+
+  const state = viewerContentState({ kind, loading, imageUrl, failedUrl, partial });
+  const dialogTitle = state === 'partial' ? '仅预览' : title || (kind === 'image' ? '图片' : '全文');
   // v1.2 C2：浮层现在也有搜索态了。取词与卡片完全同源——App 直接传 store 的 q 原文，
   // 不做二次加工：AND/OR/re: 这类带语法符号的查询同样把整串当 needle（highlightSegments
   // 只去首尾空白、不拆词），字面匹配不到就整体不高亮，与 ClipCard 的表现一字不差。
-  const body = text ?? '';
+  const body = state === 'full' || state === 'partial' ? text ?? '' : '';
   const searching = term.trim() !== '';
   const segments = searching ? highlightSegments(body, term) : [];
   // 铁律二：有搜索词时只做搜索词高亮，hljs 分支整体让位（两套 HTML 叠加会互相转义破坏）。
   const hlHtml =
-    !searching && !isImage && body.length > 0 && body.length <= HIGHLIGHT_MAX_CHARS
+    !searching && body.length > 0 && body.length <= HIGHLIGHT_MAX_CHARS
       ? highlightToHtml(body, language ?? guessLanguage(body) ?? 'javascript')
       : null;
   // 编辑开关只对文本模式有意义；App 没接任何编辑动作时不出这个按钮（props 可选，别处用法不受影响）。
-  const editable = !isImage && !loading && (onPasteText !== undefined || onSaveAsSnippet !== undefined);
+  const editable = state === 'full' && (onPasteText !== undefined || onSaveAsSnippet !== undefined);
   // ★ 进入编辑必须带 body 的原文：hlHtml / segments 只服务只读态展示，绝不能把高亮 HTML 灌进 textarea。
   const enterEdit = () => {
     setDraft(body);
@@ -123,21 +157,32 @@ export function TextViewer({
         >
           {/* 面板用 framer 弹出（POP_IN），不再挂 .cc-pop——两套进场动画会互相打架。 */}
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={dialogTitle}
+            tabIndex={-1}
             className="flex max-h-[80vh] w-full max-w-[720px] flex-col overflow-hidden rounded-card border border-line bg-surface shadow-panel"
             {...popMotion(reduced)}
           >
         <header className="flex shrink-0 items-center justify-between gap-snug border-b border-line px-snug py-tight">
-          <h2 className="truncate text-[12px] font-medium text-ink-2">{title}</h2>
+          <h2 className="truncate text-[12px] font-medium text-ink">{dialogTitle}</h2>
           <button
             type="button"
             title="关闭（Esc）"
+            aria-label="关闭预览"
             onClick={onClose}
-            className="shrink-0 rounded-full p-micro text-ink-3 transition-colors hover:text-accent"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:text-ink"
           >
             <X size={14} aria-hidden />
           </button>
         </header>
 
+        {state === 'partial' ? (
+          <p role="status" className="shrink-0 bg-accent-soft px-snug py-tight text-[12px] text-danger">
+            未能读取全文，以下仅显示摘要。
+          </p>
+        ) : null}
         <div
           className={cn(
             'min-h-0 flex-1 overflow-auto px-snug py-tight',
@@ -145,29 +190,30 @@ export function TextViewer({
             editable && editing ? 'flex flex-col' : '',
           )}
         >
-          {loading ? (
-            <p className="py-comfortable text-center text-[12px] text-ink-3">正在读取…</p>
-          ) : isImage ? (
-            broken ? (
-              <p className="py-comfortable text-center text-[12px] text-ink-3">图片加载失败</p>
-            ) : (
-              <img
-                src={imageUrl}
-                alt={title}
-                onError={() => setFailedUrl(imageUrl)}
-                className="mx-auto max-h-[70vh] max-w-full object-contain"
-              />
-            )
-          ) : editing ? (
+          {state === 'loading' ? (
+            <p role="status" className="py-comfortable text-center text-[12px] text-ink-2">正在读取…</p>
+          ) : state === 'unavailable' ? (
+            <p role="status" className="py-comfortable text-center text-[12px] text-danger">原图不可用</p>
+          ) : state === 'image' ? (
+            <img
+              key={imageUrl}
+              src={imageUrl}
+              alt={dialogTitle}
+              onError={() => setFailedUrl(imageUrl ?? null)}
+              className="mx-auto max-h-[70vh] max-w-full object-contain"
+            />
+          ) : editable && editing ? (
             /* 编辑态：等宽字体与只读 <pre> 同一套排版；值是原文，与 hljs 高亮无关。 */
             <textarea
+              autoFocus
+              aria-label="编辑文本"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               spellCheck={false}
-              className="cc-scroll min-h-[120px] w-full flex-1 resize-none break-words rounded-input border border-line bg-surface px-snug py-tight font-mono text-[12px] leading-[1.7] text-ink outline-none focus:border-primary"
+              className="cc-scroll min-h-[120px] w-full flex-1 resize-none break-words rounded-input border border-line bg-surface px-snug py-tight font-mono text-[12px] leading-[1.7] text-ink focus:border-primary"
             />
           ) : (
-            <pre className="max-h-[60vh] select-text overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.7] text-ink">
+            <pre tabIndex={0} className="max-h-[60vh] select-text overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.7] text-ink">
               {hlHtml !== null ? (
                 <code className="cc-hljs" dangerouslySetInnerHTML={{ __html: hlHtml }} />
               ) : searching ? (
@@ -188,8 +234,8 @@ export function TextViewer({
           )}
         </div>
 
-        {!isImage && !loading && (onCopy || editable) ? (
-          editing ? (
+        {state === 'full' && (onCopy || editable) ? (
+          editable && editing ? (
             /* 编辑态动作条：粘贴是主动作，空内容（纯空白）时禁用；存片段按钮随 props 有无显隐。 */
             <footer className="flex shrink-0 flex-wrap items-center justify-end gap-tight border-t border-line px-snug py-tight">
               {onSaveAsSnippet ? (
@@ -198,8 +244,7 @@ export function TextViewer({
                   disabled={!editTextActions(draft).canPaste}
                   onClick={() => onSaveAsSnippet(draft)}
                   className={cn(
-                    'rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors',
-                    'hover:border-line-strong hover:text-ink',
+                    ACTION_CLASS,
                     'disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-line disabled:hover:text-ink-2',
                   )}
                 >
@@ -210,46 +255,42 @@ export function TextViewer({
                 <button
                   type="button"
                   onClick={() => onCopy(draft)}
-                  className={cn(
-                    'rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors',
-                    'hover:border-line-strong hover:text-ink',
-                  )}
+                  className={ACTION_CLASS}
                 >
                   复制
                 </button>
               ) : null}
               <button
                 type="button"
-                onClick={() => setEditing(false)}
-                className={cn(
-                  'rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors',
-                  'hover:border-line-strong hover:text-ink',
-                )}
+                onClick={() => {
+                  setEditing(false);
+                  dialogRef.current?.focus({ preventScroll: true });
+                }}
+                className={ACTION_CLASS}
               >
                 取消编辑
               </button>
-              <button
-                type="button"
-                disabled={!editTextActions(draft).canPaste}
-                onClick={() => onPasteText?.(draft)}
-                className={cn(
-                  'rounded-button bg-primary px-snug py-micro text-[12px] text-on-primary transition-opacity',
-                  'hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:opacity-60',
-                )}
-              >
-                粘贴修改后内容
-              </button>
+              {onPasteText ? (
+                <button
+                  type="button"
+                  disabled={!editTextActions(draft).canPaste}
+                  onClick={() => onPasteText(draft)}
+                  className={cn(
+                    'min-h-8 rounded-button bg-primary px-snug py-micro text-[12px] text-on-primary transition-opacity',
+                    'hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:opacity-60',
+                  )}
+                >
+                  粘贴修改后内容
+                </button>
+              ) : null}
             </footer>
           ) : (
             <footer className="flex shrink-0 justify-end gap-tight border-t border-line px-snug py-tight">
               {onCopy ? (
                 <button
                   type="button"
-                  onClick={() => onCopy(text ?? '')}
-                  className={cn(
-                    'rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors',
-                    'hover:border-line-strong hover:text-ink',
-                  )}
+                  onClick={() => onCopy(body)}
+                  className={ACTION_CLASS}
                 >
                   复制全文
                 </button>
@@ -258,10 +299,7 @@ export function TextViewer({
                 <button
                   type="button"
                   onClick={enterEdit}
-                  className={cn(
-                    'rounded-button border border-line px-snug py-micro text-[12px] text-ink-2 transition-colors',
-                    'hover:border-line-strong hover:text-ink',
-                  )}
+                  className={ACTION_CLASS}
                 >
                   编辑
                 </button>

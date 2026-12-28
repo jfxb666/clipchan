@@ -19,6 +19,7 @@ import {
   openDb,
 } from './db';
 import type { Db } from './db';
+import { createUrlPreviewPrefetcher } from './url-meta';
 
 const opened: Db[] = [];
 const tmpDirs: string[] = [];
@@ -339,6 +340,56 @@ describe('count：状态栏「共 N 条」用真实总数', () => {
 });
 
 describe('settings 持久化', () => {
+  it('新库和没有链接预览设置的旧库默认关闭联网', () => {
+    expect(DEFAULT_SETTINGS.urlPreviewEnabled).toBe(false);
+    expect(mem().getSettings().urlPreviewEnabled).toBe(false);
+    const file = join(tmpDir(), 'clipchan.db');
+    seedLegacyDb(file);
+    const db = openDb(file);
+    opened.push(db);
+    expect(db.getSettingValue('urlPreviewEnabled')).toBeUndefined();
+    expect(db.getSettings().urlPreviewEnabled).toBe(false);
+    expect(db.list().map((row) => row.preview)).toEqual(['老数据', '老数据2']);
+  });
+
+  it.each(['true', 'false', 1])('链接预览只接受布尔值，写入或载入 %j 都关闭', (value) => {
+    const file = join(tmpDir(), 'clipchan.db');
+    const db = openDb(file);
+    try {
+      db.setSettings({ urlPreviewEnabled: true });
+      expect(db.setSettings({ urlPreviewEnabled: value as never }).urlPreviewEnabled).toBe(false);
+      // 绕过设置清洗，模拟旧库保存了非布尔值。
+      db.setSettingValue('urlPreviewEnabled', value);
+    } finally {
+      db.close();
+    }
+    const reopened = openDb(file);
+    opened.push(reopened);
+    expect(reopened.getSettings().urlPreviewEnabled).toBe(false);
+  });
+
+  it('开启和关闭均跨重开保存，无关补丁保留原值，历史和回收站不变', () => {
+    const file = join(tmpDir(), 'clipchan.db');
+    let db = openDb(file);
+    try {
+      db.insertText('https://example.com/article', { pinned: true, now: 1000 });
+      db.remove(db.insertText('旧记录', { now: 2000 }).id);
+      const history = db.list();
+      const trash = db.listTrash();
+      for (const enabled of [true, false]) {
+        expect(db.setSettings({ urlPreviewEnabled: enabled }).urlPreviewEnabled).toBe(enabled);
+        expect(db.setSettings({ autoPaste: !enabled }).urlPreviewEnabled).toBe(enabled);
+        db.close();
+        db = openDb(file);
+        expect(db.getSettings().urlPreviewEnabled).toBe(enabled);
+        expect(db.list()).toEqual(history);
+        expect(db.listTrash()).toEqual(trash);
+      }
+    } finally {
+      if (db.raw.open) db.close();
+    }
+  });
+
   it('默认值来自 DEFAULT_SETTINGS，setSettings 合并并返回完整对象', () => {
     const db = mem();
     expect(db.getSettings()).toEqual(DEFAULT_SETTINGS);
@@ -2021,6 +2072,80 @@ describe('v1.1.0：url_previews 缓存表', () => {
     const got = db.getUrlPreviews(['https://example.com/a', 'https://example.com/missing']);
     expect(got).toHaveLength(1);
     expect(got[0]!.url).toBe('https://example.com/a');
+  });
+
+  it('关闭联网仍可读本地缓存，优先归一化键，兼容原文键', () => {
+    const db = mem();
+    const raw = ' HTTPS://EXAMPLE.COM/Post?q=A ';
+    const normalized = 'https://example.com/Post?q=A';
+    const { id } = db.insertText(raw);
+    db.setSettings({ urlPreviewEnabled: true });
+    db.upsertUrlPreview(preview(raw, '旧键'));
+    db.setSettings({ urlPreviewEnabled: false });
+    expect(db.list()[0]?.urlPreview?.title).toBe('旧键');
+    db.upsertUrlPreview(preview(normalized, '归一化键'));
+    expect(db.list({ q: 'Post' })[0]?.urlPreview?.title).toBe('归一化键');
+    expect(db.rowsByIds([id])[0]?.urlPreview?.title).toBe('归一化键');
+    expect(db.getText(id)).toBe(raw);
+    expect(db.getUrlPreviews([raw, normalized])).toHaveLength(2);
+  });
+
+  it('复制、去重、关闭和重开后搜索翻页切布局，只有开启期间的新增链接请求一次', async () => {
+    const file = join(tmpDir(), 'clipchan.db');
+    let db = openDb(file);
+    const requests: string[] = [];
+    let broadcasts = 0;
+    const prefetcher = createUrlPreviewPrefetcher({
+      isEnabled: () => db.getSettings().urlPreviewEnabled,
+      getRow: (id) => db.getRow(id),
+      getUrlPreviews: (urls) => db.getUrlPreviews(urls),
+      cacheTtlMs: URL_PREVIEW_TTL_MS,
+      upsertUrlPreview: (pv) => db.upsertUrlPreview(pv),
+      onPreview: () => { broadcasts++; },
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return { ok: true, status: 200, text: async () => '<title>本机缓存</title>' };
+      },
+    });
+    const copy = (text: string) => prefetcher.prefetch(db.insertText(text));
+    try {
+      await copy('https://example.com/before');
+      db.setSettings({ urlPreviewEnabled: true });
+      await copy('https://example.com/before');
+      expect(requests).toEqual([]);
+      await copy('HTTPS://EXAMPLE.COM/active');
+      await copy('HTTPS://EXAMPLE.COM/active');
+      db.setSettings({ urlPreviewEnabled: false });
+      prefetcher.cancelAll();
+      await copy('https://example.com/after');
+      db.close();
+      db = openDb(file);
+      expect(db.getSettings().urlPreviewEnabled).toBe(false);
+      expect(db.count()).toBe(3);
+      for (const listLayout of ['list', 'timeline', 'masonry', 'source'] as const) {
+        db.setSettings({ listLayout });
+        expect(db.list({ limit: 1, offset: 1 })[0]?.urlPreview?.title).toBe('本机缓存');
+        expect(db.searchPage({ expr: parseSearch('active').expr }).items[0]?.urlPreview?.title).toBe('本机缓存');
+      }
+      expect(requests).toEqual(['https://example.com/active']);
+      expect(broadcasts).toBe(1);
+    } finally {
+      if (db.raw.open) db.close();
+    }
+  });
+
+  it('满页链接同时查原文键与归一化键时没有漏项', () => {
+    const db = mem();
+    db.setSettings({ historyLimit: 500 });
+    for (let i = 0; i < 500; i++) {
+      const raw = 'https://EXAMPLE.COM/' + i;
+      db.insertText(raw, { now: 1000 + i });
+      db.upsertUrlPreview(preview(i % 2 === 0 ? raw : raw.toLowerCase(), String(i)));
+    }
+    const page = db.list({ limit: 500 });
+    expect(page.map((row) => row.urlPreview?.title)).toEqual(
+      Array.from({ length: 500 }, (_, i) => String(499 - i)),
+    );
   });
 
   it('api.list：kind=link 且有缓存的挂 urlPreview，无缓存的不挂该键', () => {

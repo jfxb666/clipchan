@@ -9,6 +9,7 @@
  */
 import { domainOf, extractMeta, normalizeUrl, shouldFetchUrl } from '@clipchan/core';
 import type { UrlPreviewDTO } from '@clipchan/core';
+import type { InsertResult, ItemRow } from './db';
 
 /** 默认超时：6 秒。★ 比浏览器默认的 30s 短得多——预览是锦上添花，用户等不起。 */
 const DEFAULT_TIMEOUT_MS = 6000;
@@ -26,7 +27,7 @@ const WARN = '[url-meta] ';
 export interface UrlMetaDeps {
   fetchImpl: (
     url: string,
-    init?: { signal?: AbortSignal; headers?: Record<string, string> },
+    init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'manual' },
   ) => Promise<{
     ok: boolean;
     status: number;
@@ -43,13 +44,20 @@ export interface UrlMetaDeps {
 
 export interface UrlMetaApi {
   /** 抓一次预览；任何失败都返回 null，永不抛异常（后台任务不该拖垮录制管线） */
-  fetchPreview(url: string): Promise<UrlPreviewDTO | null>;
+  fetchPreview(url: string, controller?: AbortController): Promise<UrlPreviewDTO | null>;
 }
 
-/** 失败原因统一成一句可读文本；非 Error 也要有字（绝不回 undefined 假装成功）。 */
-function reasonOf(e: unknown): string {
-  if (e instanceof Error && e.message !== '') return e.message;
-  return String(e);
+/** 必须先看原文。normalizeUrl 会补协议，URL 解析还会丢掉空的用户信息。 */
+function previewUrl(raw: string): string | null {
+  const authority = /^https?:\/\/([^/?#]+)/i.exec(raw.trim())?.[1];
+  if (!authority || authority.includes('@') || authority.includes('\\')) return null;
+  const url = normalizeUrl(raw);
+  if (!url || !shouldFetchUrl(url)) return null;
+  // DNS 绝对名可能带末尾的点。补齐本机域和 IPv4 链路本地地址，仍只做文本检查。
+  const host = new URL(url).hostname.replace(/\.+$/, '');
+  if (!host.includes('.') || host.endsWith('.localhost') || host.endsWith('.local')) return null;
+  if (/^169\.254\.\d+\.\d+$/.test(host)) return null;
+  return url;
 }
 
 /** 正数校验：非法/缺省一律落到 fallback，绝不让 0 或 NaN 变成"立刻超时"。 */
@@ -67,42 +75,42 @@ export function createUrlMeta(deps: UrlMetaDeps): UrlMetaApi {
   const now = deps.now ?? (() => Date.now());
 
   return {
-    fetchPreview: async (url: string): Promise<UrlPreviewDTO | null> => {
+    fetchPreview: async (url, controller = new AbortController()) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const controller = new AbortController();
+      let onAbort: (() => void) | undefined;
+      const { signal } = controller;
       try {
-        const normalized = normalizeUrl(String(url ?? ''));
-        if (normalized === null) return null;
+        const normalized = previewUrl(url);
+        if (!normalized || signal.aborted) return null;
 
-        // ★ 内网/本机地址一个请求都不发：既是**隐私**（用户复制的 192.168.x.x 管理后台
-        //   地址不该被任何程序访问），也是**安全**（本进程不该成为打内网的跳板）。
-        //   判定全在字符串上做、不查 DNS，所以这里不会有额外网络往返。
-        if (!shouldFetchUrl(normalized)) return null;
-
-        // ★ 超时用 Promise.race 而不是"只 abort 依赖对方配合"：
-        //   注入的 fetch 未必理会 signal（真机上 Electron 的 fetch 会，但"永不 resolve"
-        //   才是线上最该覆盖的失败形态——DNS 黑洞、对端半开连接都长这样）。
-        //   abort 仍然照发，给配合的实现在超时后立刻释放 socket。
-        const timedOut = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('抓取超时（' + timeoutMs + 'ms）'));
-          }, timeoutMs);
+        // 超时与关闭开关共用同一信号。即使网络实现不响应 abort，也立即结束等待。
+        const aborted = new Promise<null>((resolve) => {
+          onAbort = () => resolve(null);
+          signal.addEventListener('abort', onAbort, { once: true });
         });
+        timer = setTimeout(() => {
+          controller.abort();
+          console.warn(WARN + '请求超时');
+        }, timeoutMs);
 
-        // ★ 只发 accept：不要 UA / referer 之类会暴露"这是哪个程序"的字段。
-        //   User-Agent 由 Electron 的全局 fetch 自己带（Chrome UA），不必也不能伪造成别的。
+        // 拒绝自动跟随重定向，避免请求用户没有复制的地址。
         const res = await Promise.race([
           deps.fetchImpl(normalized, {
-            signal: controller.signal,
+            signal,
+            redirect: 'manual',
             headers: { accept: 'text/html,application/xhtml+xml' },
           }),
-          timedOut,
+          aborted,
         ]);
-        if (!res.ok) return null;
+        if (!res || signal.aborted) return null;
+        if (!res.ok) {
+          controller.abort(); // 不继续接收重定向或错误页面的响应体。
+          return null;
+        }
 
         // ★ body 也进同一条超时预算：大页面读到一半卡住和连不上是一回事。
-        const html = await Promise.race([res.text(), timedOut]);
+        const html = await Promise.race([res.text(), aborted]);
+        if (html === null || signal.aborted) return null;
         // ★ 超限**直接放弃**，不截断后再解析：截断的 HTML 会解析出半截 <title（甚至把
         //   内联的 JSON/JS 当正文），显示给用户的是一串乱码——不如什么都不显示。
         //   而 512KB 以上的 HTML 本来也不是"一张能预览的卡片"该有的体积。
@@ -110,10 +118,7 @@ export function createUrlMeta(deps: UrlMetaDeps): UrlMetaApi {
 
         const meta = extractMeta(html);
 
-        // ★ 图标只用**链接自身主机**的 /favicon.ico，绝不引入 google s2 之类的第三方
-        //   图标服务：那等于把「用户复制了哪些链接」泄露给第三方（曾经的
-        //   faviconCandidates() 候选实现已删除，理由见 core 的 urlPreview.ts）。
-        //   本项目的承诺是零服务器依赖，抓不到图标就不显示图标。
+        // 只推导图标地址以兼容旧缓存格式，不请求图标。
         const parsed = new URL(normalized);
         const host = parsed.hostname.toLowerCase();
         const domain = domainOf(normalized) || host;
@@ -122,14 +127,71 @@ export function createUrlMeta(deps: UrlMetaDeps): UrlMetaApi {
         const title = meta.title.length > 0 ? meta.title : domain;
 
         return { url: normalized, title, domain, iconUrl, fetchedAt: now() };
-      } catch (e) {
-        console.warn(WARN + reasonOf(e));
+      } catch {
+        // 网络异常可能带完整 URL 和查询参数，只记录固定类别。
+        if (!signal.aborted) console.warn(WARN + '抓取失败');
         return null;
       } finally {
         // ★ finally 里 clearTimeout：成功/失败/超时三条路都必须清掉，否则定时器会一直
         //   挂在事件循环上（每条链接一个），进程退出都被拖慢。
         if (timer !== undefined) clearTimeout(timer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
       }
     },
   };
+}
+
+export interface UrlPreviewPrefetchDeps extends UrlMetaDeps {
+  isEnabled(): boolean;
+  getRow(id: string): Pick<ItemRow, 'kind' | 'content' | 'deleted_at'> | null;
+  getUrlPreviews(urls: string[]): UrlPreviewDTO[];
+  cacheTtlMs: number;
+  upsertUrlPreview(preview: UrlPreviewDTO): void;
+  onPreview(): void;
+}
+
+/** 只接受本次复制的写入结果。开关变化本身不触发任何历史查询或网络请求。 */
+export function createUrlPreviewPrefetcher(deps: UrlPreviewPrefetchDeps) {
+  const meta = createUrlMeta(deps);
+  const now = deps.now ?? Date.now;
+  let generation = 0;
+  const inFlight = new Map<string, AbortController>();
+
+  async function prefetch({ id, touched }: InsertResult): Promise<void> {
+    try {
+      if (deps.isEnabled() !== true || touched) return;
+      const row = deps.getRow(id);
+      if (row?.kind !== 'link' || row.deleted_at !== null || !row.content) return;
+      const url = previewUrl(row.content);
+      if (!url || inFlight.has(url)) return;
+      const keys = url === row.content ? [url] : [url, row.content];
+      const cached = deps.getUrlPreviews(keys);
+      if (cached.some((pv) => now() - pv.fetchedAt < deps.cacheTtlMs)) return;
+
+      const batch = generation;
+      const controller = new AbortController();
+      inFlight.set(url, controller);
+      try {
+        const preview = await meta.fetchPreview(url, controller);
+        if (!preview || batch !== generation || deps.isEnabled() !== true) return;
+        const current = deps.getRow(id);
+        if (current?.kind !== 'link' || current.deleted_at !== null || current.content !== row.content) return;
+        deps.upsertUrlPreview(preview);
+        deps.onPreview();
+      } finally {
+        // 同一地址可能已被新一批请求占用。
+        if (inFlight.get(url) === controller) inFlight.delete(url);
+      }
+    } catch {
+      console.warn(WARN + '预取失败');
+    }
+  }
+
+  function cancelAll(): void {
+    generation += 1;
+    for (const controller of inFlight.values()) controller.abort();
+    inFlight.clear();
+  }
+
+  return { prefetch, cancelAll };
 }

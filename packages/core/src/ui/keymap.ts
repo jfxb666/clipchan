@@ -8,7 +8,7 @@
  * 判定顺序与旧版 / 早前 App.tsx 内联实现逐条一致（顺序本身是行为的一部分）：
  *   Esc 隐藏 -> Ctrl+F 聚焦搜索 -> Ctrl+M 拼接 -> Ctrl+D 收藏 -> Delete 删除
  *   -> 搜索框内 ↑/↓ 跳出到列表（其余按键不拦）-> Ctrl+Z 撤销 -> Ctrl+C 复制
- *   -> ↑/↓ 移动 -> Ctrl+Shift+V 纯文本粘贴 -> 数字 1-9 速贴 -> Enter 粘贴。
+ *   -> ↑/↓ 移动 -> Ctrl+Shift+V 纯文本粘贴 -> 数字 1-9 速贴 -> Space 预览 -> Enter 粘贴。
  *
  * ★ Esc 是全局表里唯一需要"让路"的判定：浮层与整理页各有自己的关闭语义，
  *   所有权由 KeyContext 的两个开关告诉这里，App.tsx 负责如实填。
@@ -19,6 +19,9 @@ export interface KeyEventLike {
   metaKey?: boolean;
   shiftKey?: boolean;
   altKey?: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
 }
 
 export interface KeyContext {
@@ -26,10 +29,8 @@ export interface KeyContext {
   inSearch: boolean;
   /**
    * ★ 焦点在任意可编辑元素里（input / textarea / contentEditable）。
-   * 只约束数字速贴这一个分支：设置 / 片段 / 优化等页面的文本框（AI 表单、自定义动作、
-   * 各种数字/分隔符输入）里打的数字是内容不是指令，不能被劫持成「贴第 N 条」。
+   * 在这里输入数字、空格等应当交给编辑器，不能被列表快捷键截走。
    * 搜索框是 input 的特例且已被 inSearch 覆盖，inEditable 是它的一般化。
-   * Enter / Delete 在这些视图的既有行为不在本字段约束范围。
    */
   inEditable?: boolean;
   /** 当前选中集（取第一条做 Ctrl+D）。 */
@@ -42,6 +43,14 @@ export interface KeyContext {
   overlayOpen: boolean;
   /** ★ 「整理」整页视图开着：Esc 先退出整理，回到列表，不关面板。 */
   organizeOpen: boolean;
+  /** 当前是否为历史列表视图。缺省为 true，以兼容旧调用方和单测。 */
+  inList?: boolean;
+  /** 搜索结果是否已经准备好提交。缺省为 true，以兼容旧调用方。 */
+  searchReady?: boolean;
+  /** 焦点是否位于按钮、链接等交互控件。 */
+  inInteractiveControl?: boolean;
+  /** 由当前结果和单选记录求得。旧调用方未提供时，空格保留默认行为。 */
+  previewId?: string | null;
 }
 
 export type KeyAction =
@@ -54,6 +63,7 @@ export type KeyAction =
   | { type: 'remove-selected' }
   | { type: 'move'; delta: number; fromSearch?: boolean }
   | { type: 'copy' }
+  | { type: 'preview'; id: string }
   | { type: 'paste' }
   | { type: 'paste-plain' }
   | { type: 'paste-index'; index: number }
@@ -66,6 +76,8 @@ export function shouldPreventDefault(action: KeyAction): boolean {
 }
 
 export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
+  if (event.isComposing === true || event.keyCode === 229) return { type: 'none' };
+
   const mod = Boolean(event.ctrlKey || event.metaKey);
   const key = event.key;
 
@@ -76,13 +88,13 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     if (ctx.organizeOpen) return { type: 'close-organize' };
     return { type: 'hide' };
   }
+
+  // 浮层接管 Escape 之外的全部按键，避免菜单、查看器等按键穿透到列表。
+  if (ctx.overlayOpen) return { type: 'none' };
+  // 整理页及其他非历史页不触发主列表快捷键。
+  if (ctx.organizeOpen || ctx.inList === false) return { type: 'none' };
+
   if (mod && (key === 'f' || key === 'F')) return { type: 'focus-search' };
-  if (mod && (key === 'm' || key === 'M')) return { type: 'merge' };
-  if (mod && (key === 'd' || key === 'D')) {
-    const id = ctx.selectedIds[0];
-    return id ? { type: 'pin', id } : { type: 'none' };
-  }
-  if (key === 'Delete') return mod ? { type: 'clear-unpinned' } : { type: 'remove-selected' };
 
   if (ctx.inSearch) {
     // 搜索框里按 ↑ / ↓ 跳出到列表（spec §7.7：↓ 跳列表、↑ 回搜索框）。
@@ -90,6 +102,15 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     if (key === 'ArrowUp') return { type: 'move', delta: -1, fromSearch: true };
     return { type: 'none' };
   }
+
+  if (ctx.inEditable) return { type: 'none' };
+
+  if (mod && (key === 'm' || key === 'M')) return { type: 'merge' };
+  if (mod && (key === 'd' || key === 'D')) {
+    const id = ctx.selectedIds[0];
+    return id ? { type: 'pin', id } : { type: 'none' };
+  }
+  if (key === 'Delete') return mod ? { type: 'clear-unpinned' } : { type: 'remove-selected' };
 
   // ★ Ctrl+Z 放在 inSearch 分支**之后**：搜索框里 Ctrl+Z 是浏览器/输入框自己的
   //   撤销输入，抢过来会把用户刚打的字换回上一版。这与 ↑/↓ 在搜索框里不移动选中
@@ -109,8 +130,12 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   //   shiftKey 必须单独读：按住 Shift 时 event.key 是大写 'V'，但输入法与布局
   //   不一定给大写，只看字符大小写会漏判。判定放在 inSearch 之后 —— 搜索框里
   //   Ctrl+Shift+V 仍是输入框自己的粘贴（与 Ctrl+Z 同一条"输入框优先"约定）。
-  if (mod && event.shiftKey === true && (key === 'v' || key === 'V')) return { type: 'paste-plain' };
-  if (mod && event.shiftKey === true && key === 'Enter') return { type: 'paste-plain' };
+  if (mod && event.shiftKey === true && (key === 'v' || key === 'V')) {
+    return ctx.searchReady === false ? { type: 'none' } : { type: 'paste-plain' };
+  }
+  if (mod && event.shiftKey === true && key === 'Enter') {
+    return ctx.searchReady === false ? { type: 'none' } : { type: 'paste-plain' };
+  }
   // ★ 数字键速贴：只吃主键盘不带修饰键的 1-9，直接贴主列表第 N 条。
   //   放在 inSearch 早退之后，天然不会抢搜索框的输入（那里是打字）；
   //   浮层/整理页开着时也让路（与 Esc 同一条所有权约定，BL-1）：浮层自己的
@@ -118,17 +143,22 @@ export function resolveKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
   //   ★ 还要求 !ctx.inEditable：输入框（input/textarea/contentEditable）里打的数字
   //   是内容不是指令——数字速贴让路；Enter/Delete 在这些视图的既有行为不在本改动范围。
   if (
-    !ctx.overlayOpen &&
-    !ctx.organizeOpen &&
-    !ctx.inEditable &&
     !event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
     !event.shiftKey &&
     /^[1-9]$/.test(event.key)
   ) {
-    return { type: 'paste-index', index: Number(event.key) };
+    return ctx.searchReady === false ? { type: 'none' } : { type: 'paste-index', index: Number(event.key) };
   }
-  if (key === 'Enter') return { type: 'paste' };
+  if (key === ' ') {
+    if (mod || event.altKey || event.shiftKey || event.repeat || ctx.inInteractiveControl) return { type: 'none' };
+    if (ctx.searchReady === false || !ctx.previewId) return { type: 'none' };
+    return { type: 'preview', id: ctx.previewId };
+  }
+  if (key === 'Enter') {
+    if (ctx.inInteractiveControl && !mod && !event.shiftKey && !event.altKey) return { type: 'none' };
+    return ctx.searchReady === false ? { type: 'none' } : { type: 'paste' };
+  }
   return { type: 'none' };
 }

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { UNDO_LABEL, appToastTone, copyToast, mergeSeparatorLabel, pasteToast, removeToast, undoToast } from './toastText';
+import {
+  UNDO_LABEL,
+  appToastTone,
+  clearUnpinnedConfirmText,
+  copyToast,
+  mergeSeparatorLabel,
+  pasteToast,
+  removeToast,
+  undoToast,
+} from './toastText';
 
 /**
  * 主进程的 toast kind 只有 info/warn/error，界面只有 ok/warn/error 三档颜色。
@@ -44,7 +53,50 @@ describe('copyToast', () => {
     expect(copied.text).not.toBe(pasted.text);
     expect(pasted.text).toContain('Ctrl+V');
   });
+
+  it('记录缺失、写入失败和不支持格式复用诚实的粘贴提示', () => {
+    expect(copyToast({ ok: false, reason: 'missing' })).toEqual({
+      text: '这条记录已不存在或内容已丢失',
+      tone: 'warn',
+    });
+    expect(copyToast({ ok: false, reason: 'write-failed' })).toEqual({
+      text: '复制未完成，请重试',
+      tone: 'warn',
+    });
+    expect(copyToast({ ok: false, reason: 'unsupported' })).toEqual({
+      text: '当前环境不支持复制这种记录格式',
+      tone: 'warn',
+    });
+  });
 });
+
+describe('clearUnpinnedConfirmText', () => {
+  it('默认说明全部历史范围和确认时限，不猜测回收站上限', () => {
+    const text = clearUnpinnedConfirmText();
+    expect(text).toContain('清空全部历史中的未收藏记录');
+    expect(text).not.toContain('当前筛选');
+    expect(text).not.toContain('回收站上限');
+    expect(text).toContain('再按一次 Ctrl+Delete（3 秒内有效）');
+  });
+
+  it('有筛选时即使未知上限，也明确清理不限于搜索结果', () => {
+    const text = clearUnpinnedConfirmText({ filtered: true });
+    expect(text).toContain('全部历史');
+    expect(text).toContain('不只是当前筛选/搜索结果');
+    expect(text).not.toContain('回收站上限');
+  });
+
+  it.each([false, true])('已知上限时说明超额永久移除的风险（filtered=%s）', (filtered) => {
+    const text = clearUnpinnedConfirmText({ filtered, trashLimit: 137 });
+    expect(text).toContain('超出回收站上限 137 条的部分将永久移除，无法全部恢复');
+    expect(text).toContain('再按一次 Ctrl+Delete（3 秒内有效）');
+  });
+
+  it.each([0, -1, 1.5])('不展示无效上限 %s', (trashLimit) => {
+    expect(clearUnpinnedConfirmText({ trashLimit })).not.toContain('回收站上限');
+  });
+});
+
 /**
  * 撤销文案。
  *

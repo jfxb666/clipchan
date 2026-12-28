@@ -15,7 +15,7 @@ import {
 } from './keyvault';
 import type { SafeStorageLike, SecretCrypto } from './keyvault';
 
-const SECRET = 'sk-ant-api03-abcdefghijklmnop';
+const SECRET = 'demo-secret-placeholder-0123456789';
 
 /** 假加密：可逆、明显不是原文（x 反转 + 前缀），够验证「密文里不含明文」。 */
 function fakeCrypto(over: Partial<SecretCrypto> = {}): SecretCrypto {
