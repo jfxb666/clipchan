@@ -10,3 +10,6 @@ export * from './logic/organize';
 export * from './logic/phash';
 export * from './logic/urlPreview';
 export * from './logic/snippetVars';
+export * from './logic/smartDetect';
+export * from './logic/transforms';
+export * from './logic/pasteStack';

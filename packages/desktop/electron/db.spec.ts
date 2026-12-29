@@ -364,6 +364,61 @@ describe('settings 持久化', () => {
     expect(s.historyLimit).toBe(DEFAULT_SETTINGS.historyLimit);
   });
 
+  it('v2 旧库缺四项时使用默认值，显式 undefined 也能恢复默认值', () => {
+    const defaults = {
+      urlPreviewEnabled: false, uiDensity: 'compact', inspectorOpen: true, themePreset: 'slate',
+    };
+    expect(DEFAULT_SETTINGS).toMatchObject(defaults);
+    const file = join(tmpDir(), 'clipchan.db');
+    seedLegacyDb(file);
+    const db = openDb(file);
+    opened.push(db);
+    expect(db.getSettings()).toEqual(DEFAULT_SETTINGS);
+    db.setSettings({ urlPreviewEnabled: true, uiDensity: 'comfortable', inspectorOpen: false, themePreset: 'paper' });
+    expect(db.setSettings({
+      urlPreviewEnabled: undefined, uiDensity: undefined, inspectorOpen: undefined, themePreset: undefined,
+    })).toMatchObject(defaults);
+  });
+
+  it('v2 密度和配色只接受枚举原值，非法值回落默认值', () => {
+    const db = mem();
+    for (const invalid of ['COMPACT', ' paper ', '', 1, null]) {
+      db.setSettings({ uiDensity: 'comfortable', themePreset: 'paper' });
+      expect(db.setSettings({ uiDensity: invalid as never, themePreset: invalid as never })).toMatchObject({
+        uiDensity: 'compact', themePreset: 'slate',
+      });
+    }
+    expect(db.setSettings({ uiDensity: 'compact', themePreset: 'slate' })).toMatchObject({
+      uiDensity: 'compact', themePreset: 'slate',
+    });
+  });
+
+  it('v2 链接预览与检查器开关按布尔值归一化，显式 false 不被默认值覆盖', () => {
+    const db = mem();
+    expect(db.setSettings({ urlPreviewEnabled: 1 as never, inspectorOpen: 0 as never })).toMatchObject({
+      urlPreviewEnabled: true, inspectorOpen: false,
+    });
+    expect(db.setSettings({ urlPreviewEnabled: 0 as never, inspectorOpen: 1 as never })).toMatchObject({
+      urlPreviewEnabled: false, inspectorOpen: true,
+    });
+  });
+
+  it('v2 四项设置分批写入后跨重开保持', () => {
+    const file = join(tmpDir(), 'clipchan.db');
+    const first = openDb(file);
+    try {
+      first.setSettings({ urlPreviewEnabled: true, inspectorOpen: false });
+      first.setSettings({ uiDensity: 'comfortable', themePreset: 'paper' });
+    } finally {
+      first.close();
+    }
+    const second = openDb(file);
+    opened.push(second);
+    expect(second.getSettings()).toEqual({
+      ...DEFAULT_SETTINGS, urlPreviewEnabled: true, uiDensity: 'comfortable', inspectorOpen: false, themePreset: 'paper',
+    });
+  });
+
   it('listLayout 走 sanitizeSettings 白名单（非法值回落 list）', () => {
     const db = mem();
     expect(db.getSettings().listLayout).toBe('list');

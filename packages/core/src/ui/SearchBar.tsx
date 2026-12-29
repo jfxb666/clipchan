@@ -1,97 +1,122 @@
-import { forwardRef, useMemo } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { forwardRef, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, HelpCircle, Search, X } from 'lucide-react';
 import { parseSearch } from '../logic/searchQuery';
 import { SEARCH_SYNTAX_HINTS, formatSearchErrors, looksLikeAdvancedQuery } from './searchHints';
-import { fadeMotion, useRespectReducedMotion } from './motion';
 import { cn } from './util';
 
-/**
- * 顶部搜索框（spec §6.3）。
- * 输入交给 store 的 setQuery（300ms 防抖），这里只负责输入体验：
- * ↓ 从搜索框跳到列表。Esc 不在这里管，交给全局键盘表（见 keymap.ts）。
- * 用 forwardRef 把真实 input 暴露给 App，Ctrl+F 才能直接聚焦。
- *
- * 语法反馈也在这里做：解析器不抛异常（边打边搜时中间态随时非法），
- * 只把原因写进 errors，所以由输入框自己再解析一次拿到 errors 显示，
- * 这样不必给 SearchBar 加必填 props，App/WidgetView 的调用点一行都不用改。
- */
-export const SearchBar = forwardRef<
-  HTMLInputElement,
-  {
-    value: string;
-    onChange: (value: string) => void;
-    onArrowDown?: () => void;
-    placeholder?: string;
-    className?: string;
-  }
->(function SearchBar({ value, onChange, onArrowDown, placeholder = '搜索剪贴板…', className }, ref) {
-  const errors = useMemo(() => parseSearch(value).errors, [value]);
-  const errorText = formatSearchErrors(errors);
-  // P3 动效层（e 项）：搜索语法提示（?）进出。动机：用户打出 re:/AND 这类高级语法时
-  //   冒出「可查语法」的入口，150ms 淡入把它轻轻带到视线里，输入清掉再淡出——
-  //   反馈「提示为什么出现、为什么消失」，不是常驻装饰。★ 该元素跟随查询内容出现
-  //   （不是聚焦触发）：搜索框固定 34px 高、没有独立的语法提示条，聚焦时的提示只有
-  //   placeholder 与这个 ? 图标；reduced-motion 时退化为直接出现/消失。
-  const reduced = useRespectReducedMotion();
+export const SearchBar = forwardRef<HTMLInputElement, {
+  value: string;
+  onChange: (value: string) => void;
+  onArrowDown?: () => void;
+  errors?: string[];
+  placeholder?: string;
+  className?: string;
+}>(function SearchBar({ value, onChange, onArrowDown, errors, placeholder = '搜索剪贴板…', className }, ref) {
+  const errorText = useMemo(() => formatSearchErrors(errors ?? parseSearch(value).errors), [value, errors]);
+  const [showHints, setShowHints] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const hintsId = useId();
+  const errorId = useId();
+
+  useEffect(() => {
+    if (!showHints) return;
+    const dismiss = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setShowHints(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      event.stopPropagation();
+      event.preventDefault();
+      setShowHints(false);
+      root.current?.querySelector('input')?.focus();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [showHints]);
 
   return (
-    <div
-      className={cn(
-        'cc-no-drag flex h-[34px] items-center gap-tight rounded-input border border-line bg-surface px-snug transition-colors focus-within:border-primary',
-        className,
-      )}
-    >
-      <Search size={14} className="shrink-0 text-ink-3" aria-hidden />
-      <input
-        ref={ref}
-        data-cc-search=""
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            onArrowDown?.();
-          }
-          // ★ Esc 不在这里处理：全局键盘表（keymap.ts）是唯一所有者。
-          //   这里以前也接一次 Esc 并调 onEscape，与全局那条叠成"一次按键关两次"（BL-1），
-          //   而浮层开着时两条路径还会互相抢关窗顺序。输入框只保留 ↓ 跳出列表这一件事。
-        }}
-        className="h-full w-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
-      />
-      {/* 语法提示只走图标 + title：搜索框固定 34px 高，多一行文本会把顶部栏撑高，
-          连带主面板与小组件两处布局一起走形。 */}
-      <AnimatePresence initial={false}>
-        {looksLikeAdvancedQuery(value) ? (
-          <motion.button
-            key="syntax-hint"
+    <div ref={root} className={cn('cc-no-drag relative min-w-0', className)}>
+      <div className="flex h-[34px] items-center gap-[4px] rounded-input border border-line-strong bg-surface px-tight focus-within:border-primary">
+        <Search size={14} className="shrink-0 text-ink-2" aria-hidden />
+        <input
+          ref={ref}
+          data-cc-search=""
+          value={value}
+          aria-label="搜索剪贴板"
+          aria-describedby={errorText ? errorId : undefined}
+          aria-invalid={!!errorText}
+          placeholder={placeholder}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (event.key === 'ArrowDown' && onArrowDown) {
+              event.preventDefault();
+              event.stopPropagation();
+              onArrowDown();
+            }
+          }}
+          className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+        />
+        {value ? (
+          <button
             type="button"
-            title={SEARCH_SYNTAX_HINTS.join('\n')}
-            aria-label="搜索语法速查"
-            className="shrink-0 rounded-full p-[2px] text-ink-3 hover:bg-surface-2 hover:text-ink-2"
-            {...fadeMotion(reduced)}
+            aria-label="清空搜索"
+            title="清空搜索"
+            onClick={() => {
+              onChange('');
+              root.current?.querySelector('input')?.focus();
+            }}
+            className="shrink-0 rounded-button p-[5px] text-ink-2 hover:bg-surface-2"
           >
-            <HelpCircle size={13} aria-hidden />
-          </motion.button>
-        ) : null}
-      </AnimatePresence>
-      {errors.length > 0 ? (
-        <span className="shrink-0 text-accent" title={errorText}>
-          <AlertTriangle size={13} aria-hidden />
-        </span>
-      ) : null}
-      {value ? (
+            <X size={14} aria-hidden />
+          </button>
+        ) : <kbd className="cc-keycap shrink-0">Ctrl+F</kbd>}
         <button
           type="button"
-          title="清空搜索"
-          onClick={() => onChange('')}
-          className="shrink-0 rounded-full p-[2px] text-ink-3 hover:bg-surface-2 hover:text-ink-2"
+          title="搜索语法速查"
+          aria-label="搜索语法速查"
+          aria-expanded={showHints}
+          aria-controls={showHints ? hintsId : undefined}
+          onClick={() => setShowHints((open) => !open)}
+          className={cn('shrink-0 rounded-button p-[5px] hover:bg-surface-2', looksLikeAdvancedQuery(value) ? 'text-primary' : 'text-ink-2')}
         >
-          <X size={13} aria-hidden />
+          <HelpCircle size={15} aria-hidden />
         </button>
-      ) : null}
+      </div>
+      {errorText && (
+        <div id={errorId} role="status" className="mt-[2px] flex items-center gap-[4px] text-[11px] text-danger-ink">
+          <AlertTriangle size={13} aria-hidden className="shrink-0" />
+          <span className="truncate" title={errorText}>{errorText}</span>
+        </div>
+      )}
+      {showHints && (
+        <div id={hintsId} role="region" aria-label="搜索语法" style={{ width: 'min(284px, 100vw - 104px)', maxHeight: '48vh' }}
+          className="cc-pop cc-scroll absolute left-0 top-full z-40 mt-[4px] overflow-y-auto rounded-card border border-line-strong bg-surface p-snug text-[12px] text-ink shadow-panel">
+          <div className="mb-tight flex items-center justify-between">
+            <strong>搜索语法速查</strong>
+            <button type="button" onClick={() => setShowHints(false)} aria-label="关闭速查" className="rounded-button p-[3px] hover:bg-surface-2">
+              <X size={14} aria-hidden />
+            </button>
+          </div>
+          {SEARCH_SYNTAX_HINTS.map((hint) => {
+            const split = hint.lastIndexOf(' ');
+            return (
+              <div key={hint} className="flex items-center justify-between gap-tight py-[2px]">
+                <code className="font-mono">{hint.slice(0, split)}</code>
+                <span className="text-ink-2">{hint.slice(split + 1)}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 });

@@ -19,6 +19,7 @@ import {
   PAGE_SIZE,
   QUERY_DEBOUNCE_MS,
   TOAST_TTL_MS,
+  applyStoredTheme,
   bindClipStore,
   errorText,
   resetClipStore,
@@ -271,6 +272,7 @@ function makeFakeAdapter(seed: ClipItemDTO[] = []) {
       onMode: () => () => {
         unsubscribed.push('mode');
       },
+      onShown: () => () => {},
       onNavigate: (cb: (target: NavigateTarget) => void) => {
         navigated = cb;
         return () => {
@@ -299,7 +301,13 @@ function makeFakeAdapter(seed: ClipItemDTO[] = []) {
       save: async () => [],
       remove: async () => [],
       use: async () => [],
+      paste: async () => ({ ok: true }),
       onChanged: () => () => {},
+    },
+    pin: {
+      open: async () => ({ ok: true }),
+      closeAll: async () => ({ closed: 0 }),
+      count: async () => 0,
     },
     folders: {
       list: async () => folderTable,
@@ -593,13 +601,12 @@ describe('选择与操作', () => {
     setPlatform(fake.adapter);
     await useClipStore.getState().load();
 
-    useClipStore.getState().moveSelection(1);
     expect(useClipStore.getState().selectedId).toBe('a');
 
-    useClipStore.getState().moveSelection(1);
+    await useClipStore.getState().moveSelection(1);
     expect(useClipStore.getState().selectedId).toBe('b');
 
-    useClipStore.getState().moveSelection(-1);
+    await useClipStore.getState().moveSelection(-1);
     expect(useClipStore.getState().selectedId).toBe('a');
   });
 
@@ -1430,8 +1437,9 @@ describe('标签 / 文件夹筛选（v1.0.0 ⑥）', () => {
     useClipStore.getState().setTagFilter(['工作']);
 
     expect(useClipStore.getState().selectedIds).toEqual([]);
-    // selectedId 由重载后的结果收敛（旧选中行已不在列表里 → 变成 null）
-    await vi.waitFor(() => expect(useClipStore.getState().selectedId).toBeNull());
+    await useClipStore.getState().flushQuery();
+    expect(useClipStore.getState().selectedId).toBe('a');
+    expect(useClipStore.getState().selectedIds).toEqual(['a']);
   });
 
   it('★ loadMore 用与 load 完全相同的条件（kind/q/tags/folderId/expr/time）', async () => {
@@ -1788,7 +1796,7 @@ describe('suggestTagsByAi（v1.0.0 ⑥ 可选项）', () => {
     baseUrl: 'https://example.com/v1',
     model: 'gpt-4o-mini',
     hasKey: true,
-    keyMask: 'sk-***1',
+    keyMask: '已配置',
   };
 
   it('有可用 provider 时把全文发给 ai.assist 并返回解析后的标签', async () => {
@@ -1903,5 +1911,310 @@ describe('errorText：剥掉 Electron IPC 拒绝的样板前缀', () => {
     expect(errorText(new Error("Error invoking remote method 'x': Error: "))).toBe(
       "Error invoking remote method 'x': Error: ",
     );
+  });
+});
+
+describe('工作台快速检索与投递', () => {
+  const state = useClipStore.getState;
+
+  it('先按收藏和时间排序再选首条，重载保留仍可见的多选和主选项', async () => {
+    const fake = makeFakeAdapter([item('a'), item('b', { pinned: true }), item('c')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    expect(state()).toMatchObject({ selectedId: 'b', selectedIds: ['b'] });
+    state().select('c');
+    state().select('a', { multi: true });
+    await state().load();
+    expect(state()).toMatchObject({ selectedId: 'c', selectedIds: ['c', 'a'] });
+  });
+
+  it('输入后立即回车只查一次，粘贴新列表首条，不等定时器', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('old')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    const list = vi.spyOn(fake.adapter.items, 'list').mockResolvedValue([item('new')]);
+    state().setQuery('旧词');
+    state().setQuery('新词');
+    expect(state().queryPending).toBe(true);
+    await state().pasteSelected();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ q: '新词', offset: 0 }));
+    expect(fake.pasteCalls).toEqual(['new']);
+    expect(state().queryPending).toBe(false);
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('防抖窗口内立即下移并普通粘贴，只投递最新结果的第二条', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('old-first'), item('old-second')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    let finish!: (rows: ClipItemDTO[]) => void;
+    const list = vi.spyOn(fake.adapter.items, 'list').mockImplementation(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+
+    state().setQuery('初稿');
+    state().setQuery('定稿');
+    expect(list).not.toHaveBeenCalled();
+    const move = state().moveSelection(1);
+    const paste = state().pasteSelected();
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ q: '定稿', offset: 0 }));
+    expect(state().queryPending).toBe(true);
+    expect(fake.pasteCalls).toEqual([]);
+
+    finish([item('new-first'), item('new-second')]);
+    await Promise.all([move, paste]);
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(state()).toMatchObject({ queryPending: false, selectedId: 'new-second', selectedIds: ['new-second'] });
+    expect(fake.pasteCalls).toEqual(['new-second']);
+  });
+
+  it('防抖触发后仍须等待查询，方向键和纯文本投递按触发顺序使用新结果', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('old')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    let complete!: (rows: ClipItemDTO[]) => void;
+    fake.adapter.items.list = () => new Promise((resolve) => { complete = resolve; });
+    const plain = vi.spyOn(fake.adapter.items, 'pastePlain');
+    state().setQuery('中文');
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    const move = state().moveSelection(1);
+    const paste = state().pasteSelected(true);
+    expect(plain).not.toHaveBeenCalled();
+    complete([item('one'), item('two')]);
+    await Promise.all([move, paste]);
+    expect(plain).toHaveBeenCalledWith('two');
+    expect(fake.pasteCalls).toEqual([]);
+  });
+
+  it('在途期间再次换词，无需等待过期的慢响应，也不会被它覆盖', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('old')]);
+    setPlatform(fake.adapter);
+    let complete!: (rows: ClipItemDTO[]) => void;
+    fake.adapter.items.list = (query) => query.q === '慢'
+      ? new Promise((resolve) => { complete = resolve; }) : Promise.resolve([item('latest')]);
+    state().setQuery('慢');
+    const pending = state().pasteSelected();
+    state().setQuery('快');
+    await pending;
+    expect(fake.pasteCalls).toEqual(['latest']);
+    complete([item('old')]);
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(state().selectedIds).toEqual(['latest']);
+  });
+
+  it.each(['empty', 'failed'])('空结果与查询失败都不得回落到旧列表（%s）', async (outcome) => {
+    const fake = makeFakeAdapter([item('old')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    fake.adapter.items.list = async () => {
+      if (outcome === 'failed') throw new Error('搜索暂不可用');
+      return [];
+    };
+    state().setQuery('无结果');
+    await state().pasteSelected();
+    await state().pasteItem('old');
+    expect(fake.pasteCalls).toEqual([]);
+    expect(state()).toMatchObject({ items: [], selectedId: null, selectedIds: [], queryPending: false });
+  });
+
+  it('旧收藏请求迟到失败不能恢复搜索前的列表', async () => {
+    const fake = makeFakeAdapter([item('old')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    let reject!: (err: Error) => void;
+    fake.adapter.items.togglePin = () => new Promise((_, fail) => { reject = fail; });
+    const pin = state().togglePin('old');
+    fake.adapter.items.list = async () => [item('new')];
+    state().setQuery('最新');
+    await state().flushQuery();
+    reject(new Error('收藏失败'));
+    await pin;
+    await state().pasteSelected();
+    expect(state().items.map((entry) => entry.id)).toEqual(['new']);
+    expect(fake.pasteCalls).toEqual(['new']);
+  });
+
+  it('受限列表的方向键只能选到最后一条可见记录', async () => {
+    const fake = makeFakeAdapter([item('a'), item('b'), item('c')]);
+    setPlatform(fake.adapter);
+    await state().load();
+    await state().moveSelection(1, 2);
+    await state().moveSelection(1, 2);
+    expect(state().selectedId).toBe('b');
+    await state().moveSelection(1);
+    expect(state().selectedId).toBe('c');
+  });
+
+  it('窗口隐藏失败也不能重试已成功的投递', async () => {
+    const fake = makeFakeAdapter([item('a')]);
+    setPlatform(fake.adapter);
+    vi.spyOn(fake.adapter.app, 'hide').mockRejectedValue(new Error('隐藏失败'));
+    await state().load();
+    await state().pasteSelected();
+    await state().retryPaste();
+    expect(fake.pasteCalls).toEqual(['a']);
+    expect(state()).toMatchObject({ pastingId: null, pasteBanner: null });
+  });
+
+  it('重置一次清除全部筛选并保留布局，之前的防抖不再触发', async () => {
+    vi.useFakeTimers();
+    const fake = makeFakeAdapter([item('new')]);
+    setPlatform(fake.adapter);
+    useClipStore.setState({
+      settings: { ...DEFAULT_SETTINGS, listLayout: 'source' }, kind: 'favorite',
+      tagFilter: ['工作'], folderFilter: null, mergeHint: { count: 2 }, selectedIds: ['old'], selectedId: 'old',
+    });
+    state().setQuery('after:2024-13-01');
+    const request = state().clearFilters();
+    expect(state()).toMatchObject({
+      kind: 'all', q: '', searchErrors: [], tagFilter: [], folderFilter: undefined,
+      selectedIds: [], selectedId: null, mergeHint: null,
+    });
+    await request;
+    await vi.advanceTimersByTimeAsync(QUERY_DEBOUNCE_MS);
+    expect(fake.listCalls).toEqual([{ kind: 'all', limit: PAGE_SIZE, offset: 0 }]);
+    expect(fake.countCalls).toHaveLength(1);
+    expect(state().settings.listLayout).toBe('source');
+  });
+
+  it('投递锁跨入口，主面板成功后只隐藏一次，小组件成功不隐藏', async () => {
+    const fake = makeFakeAdapter([item('a')]);
+    setPlatform(fake.adapter);
+    const hide = vi.spyOn(fake.adapter.app, 'hide');
+    await state().load();
+    const pending = state().pasteSelected();
+    expect(state().pastingId).toBe('a');
+    await Promise.all([pending, state().pasteSelected(), state().pasteItem('a')]);
+    expect(fake.pasteCalls).toEqual(['a']);
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(state().pastingId).toBeNull();
+    state().setMode('widget');
+    await state().pasteSelected();
+    expect(hide).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['missing', 'elevated', 'no-target', 'send-failed'] as const)(
+    '失败 %s 不隐藏，保留原条目和纯文本方式供重试', async (reason) => {
+      const fake = makeFakeAdapter([item('a'), item('b')]);
+      setPlatform(fake.adapter);
+      const hide = vi.spyOn(fake.adapter.app, 'hide');
+      const plain = vi.spyOn(fake.adapter.items, 'pastePlain').mockResolvedValueOnce({ ok: false, reason });
+      await state().load();
+      await state().pasteSelected(true);
+      expect(state().pasteBanner).toMatchObject({ itemId: 'a', tone: 'warn' });
+      if (reason !== 'missing') expect(state().pasteBanner?.text).toContain('Ctrl+V');
+      else expect(state().pasteBanner?.text).not.toContain('Ctrl+V');
+      expect(hide).not.toHaveBeenCalled();
+      state().select('b');
+      await state().retryPaste();
+      expect(plain.mock.calls).toEqual([['a'], ['a']]);
+      expect(state().pasteBanner).toBeNull();
+      expect(hide).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('FIFO 成功后只消费队首，提权失败保留下一项和横幅，面板始终驻留', async () => {
+    const fake = makeFakeAdapter([item('other')]);
+    setPlatform(fake.adapter);
+    const hide = vi.spyOn(fake.adapter.app, 'hide');
+    const paste = vi.spyOn(fake.adapter.items, 'paste')
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, reason: 'elevated' });
+    await state().load();
+    state().enqueueToStack(['first', 'second', 'third']);
+    expect(state().pasteStack.active).toBe(true);
+
+    const pending = state().pasteNextFromStack();
+    expect(state().pasteStack.queue).toEqual(['first', 'second', 'third']);
+    await pending;
+    expect(state().pasteStack).toMatchObject({ active: true, queue: ['second', 'third'], order: 'fifo' });
+    expect(state().pasteBanner).toBeNull();
+    expect(hide).not.toHaveBeenCalled();
+
+    await state().pasteNextFromStack();
+    expect(paste.mock.calls).toEqual([['first'], ['second']]);
+    expect(state().pasteStack).toMatchObject({ active: true, queue: ['second', 'third'], totalQueued: 3 });
+    expect(state().pasteBanner).toMatchObject({ itemId: 'second', tone: 'warn', text: expect.stringContaining('管理员') });
+    expect(state().pasteBanner?.text).toContain('Ctrl+V');
+    expect(state().pastingId).toBeNull();
+    expect(hide).not.toHaveBeenCalled();
+  });
+
+  it('队列失败保留队首，成功只移除对应 id，最后一条也不自动隐藏', async () => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const hide = vi.spyOn(fake.adapter.app, 'hide');
+    const paste = vi.spyOn(fake.adapter.items, 'paste').mockResolvedValueOnce({ ok: false, reason: 'elevated' });
+    state().enqueueToStack(['a', 'b', 'a', 'c']);
+    state().togglePasteStackOrder();
+    const pending = state().pasteNextFromStack();
+    state().skipNextFromStack();
+    state().clearStack();
+    state().togglePasteStackOrder();
+    state().removeFromStack('c');
+    await Promise.all([pending, state().pasteNextFromStack()]);
+    expect(state().pasteStack).toEqual({ active: true, queue: ['a', 'b', 'c'], totalQueued: 3, order: 'lifo' });
+    expect(state().pasteBanner?.itemId).toBe('c');
+    await state().retryPaste();
+    expect(state().pasteStack.queue).toEqual(['a', 'b']);
+    state().skipNextFromStack();
+    await state().pasteNextFromStack();
+    expect(paste.mock.calls).toEqual([['c'], ['c'], ['a']]);
+    expect(state().pasteStack).toMatchObject({ active: false, queue: [], totalQueued: 3 });
+    expect(hide).not.toHaveBeenCalled();
+    state().clearStack();
+    expect(state().pasteStack).toEqual({ active: false, queue: [], totalQueued: 0, order: 'fifo' });
+  });
+
+  it('通道拒绝也释放锁，移除失败项后不得误重试，手动关闭同样有效', async () => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const paste = vi.spyOn(fake.adapter.items, 'paste').mockRejectedValue(new Error('暂时无法粘贴'));
+    state().enqueueToStack(['x', 'y']);
+    await state().pasteNextFromStack();
+    expect(state().pasteBanner?.text).toContain('暂时无法粘贴');
+    expect(state().pastingId).toBeNull();
+    state().removeFromStack('x');
+    await state().retryPaste();
+    await state().pasteNextFromStack();
+    state().dismissPasteBanner();
+    await state().retryPaste();
+    expect(paste.mock.calls).toEqual([['x'], ['y']]);
+    expect(state().pasteStack.queue).toEqual(['y']);
+    expect(state().pasteBanner).toBeNull();
+  });
+
+  it('初始、写入、广播与失败回滚都同步三个外观属性，存储不可用也不影响界面', async () => {
+    const fake = makeFakeAdapter();
+    setPlatform(fake.adapter);
+    const attributes = new Map<string, string>();
+    const storage = new Map<string, string>();
+    vi.stubGlobal('document', { documentElement: { setAttribute: attributes.set.bind(attributes) } });
+    vi.stubGlobal('localStorage', { setItem: storage.set.bind(storage), getItem: storage.get.bind(storage) });
+    try {
+      applyStoredTheme();
+      expect([...attributes.values()]).toEqual(['auto', 'slate', 'compact']);
+      bindClipStore();
+      await state().updateSettings({ theme: 'light', themePreset: 'paper', uiDensity: 'comfortable' });
+      expect([...attributes.values()]).toEqual(['light', 'paper', 'comfortable']);
+      expect([...storage.values()]).toEqual(['light', 'paper', 'comfortable']);
+      resetClipStore();
+      expect(state().settings).toMatchObject({ theme: 'light', themePreset: 'paper', uiDensity: 'comfortable' });
+      bindClipStore();
+      fake.fireSettingsChanged({ ...DEFAULT_SETTINGS, theme: 'dark' });
+      expect([...attributes.values()]).toEqual(['dark', 'slate', 'compact']);
+      vi.stubGlobal('localStorage', undefined);
+      vi.spyOn(fake.adapter.settings, 'set').mockRejectedValueOnce(new Error('无法保存设置'));
+      await state().updateSettings({ themePreset: 'paper', uiDensity: 'comfortable' });
+      expect([...attributes.values()]).toEqual(['dark', 'slate', 'compact']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

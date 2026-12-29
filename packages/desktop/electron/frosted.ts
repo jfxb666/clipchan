@@ -38,6 +38,8 @@ export interface DisplayLike {
 
 export const MAIN_WIDTH = 900;
 export const MAIN_HEIGHT = 620;
+export const MAIN_MIN = { width: 720, height: 480 } as const;
+export const MAIN_MAX = { width: 1200, height: 900 } as const;
 /** 主窗口居中后再上移这么多，视觉重心更靠上（spec §6.6「中间偏上」）。 */
 export const MAIN_TOP_OFFSET = 40;
 export const WIDGET_WIDTH_DEFAULT = 280;
@@ -146,7 +148,7 @@ export interface PositionRequest {
 
 /**
  * 算出窗口该待的矩形（纯函数，spec §6.6）：
- * - 主窗口：有可用记忆位置就用它，否则在目标显示器**居中偏上**；
+ * - 主窗口：同屏复用坐标，跨屏在目标显示器居中偏上；两种情况都保留用户尺寸；
  * - 小组件：目标显示器**右下角、距边 24px**。
  */
 export function positionFor(req: PositionRequest): Rect {
@@ -168,20 +170,33 @@ export function positionFor(req: PositionRequest): Rect {
   }
 
   const remembered = req.remembered;
-  if (remembered && isOnAnyDisplay(remembered, req.displays ?? [req.display])) {
+  const width = remembered && Number.isFinite(remembered.width) && remembered.width > 0
+    ? Math.min(MAIN_MAX.width, Math.max(MAIN_MIN.width, Math.round(remembered.width)))
+    : MAIN_WIDTH;
+  const height = remembered && Number.isFinite(remembered.height) && remembered.height > 0
+    ? Math.min(MAIN_MAX.height, Math.max(MAIN_MIN.height, Math.round(remembered.height)))
+    : MAIN_HEIGHT;
+  if (
+    remembered &&
+    containsPoint(req.display.bounds, {
+      x: remembered.x + remembered.width / 2,
+      y: remembered.y + remembered.height / 2,
+    }) &&
+    isOnAnyDisplay(remembered, req.displays ?? [req.display])
+  ) {
     return {
       x: Math.round(remembered.x),
       y: Math.round(remembered.y),
-      width: MAIN_WIDTH,
-      height: MAIN_HEIGHT,
+      width,
+      height,
     };
   }
 
   return {
-    x: Math.round(wa.x + (wa.width - MAIN_WIDTH) / 2),
-    y: Math.round(wa.y + Math.max(0, (wa.height - MAIN_HEIGHT) / 2 - MAIN_TOP_OFFSET)),
-    width: MAIN_WIDTH,
-    height: MAIN_HEIGHT,
+    x: Math.round(wa.x + (wa.width - width) / 2),
+    y: Math.round(wa.y + Math.max(0, (wa.height - height) / 2 - MAIN_TOP_OFFSET)),
+    width,
+    height,
   };
 }
 

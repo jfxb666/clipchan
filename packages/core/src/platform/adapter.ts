@@ -77,6 +77,7 @@ const stub: PlatformAdapter = {
     checkUpdate: () => Promise.reject(new Error('当前环境没有实现 app.checkUpdate')),
     applyUpdate: () => Promise.reject(new Error('当前环境没有实现 app.applyUpdate')),
     onMode: () => unsubscribe(),
+    onShown: () => unsubscribe(),
     onNavigate: () => unsubscribe(),
     // 订阅类一律 no-op 而不是 reject：调用方在挂载时就订阅，抛错会把整个界面拖崩。
     onToast: () => unsubscribe(),
@@ -94,7 +95,13 @@ const stub: PlatformAdapter = {
     save: () => Promise.reject(new Error('当前环境没有实现 snippets.save')),
     remove: () => Promise.reject(new Error('当前环境没有实现 snippets.remove')),
     use: () => Promise.reject(new Error('当前环境没有实现 snippets.use')),
+    paste: () => Promise.reject(new Error('当前环境不支持将片段直接粘贴回原窗口')),
     onChanged: () => unsubscribe(),
+  },
+  pin: {
+    open: () => Promise.reject(new Error('当前环境不支持屏幕置顶')),
+    closeAll: () => Promise.reject(new Error('当前环境不支持屏幕置顶')),
+    count: () => Promise.reject(new Error('当前环境不支持屏幕置顶')),
   },
   folders: {
     list: () => Promise.reject(new Error('当前环境没有实现 folders.list')),

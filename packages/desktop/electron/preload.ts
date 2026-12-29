@@ -19,6 +19,7 @@ import type {
   CaptureFinishPayload,
   CaptureResult,
   CaptureTarget,
+  ClipchanApi,
   ClipItemDTO,
   CustomAction,
   CustomActionInput,
@@ -38,6 +39,8 @@ import type {
   OptimizeRequest,
   OptimizeResult,
   PasteResult,
+  PinPayload,
+  PinResult,
   PurgeResult,
   RestoreResult,
   Settings,
@@ -130,6 +133,7 @@ const api = {
     applyUpdate: (): Promise<void> => ipcRenderer.invoke(CH.app.applyUpdate),
     onUpdate: (cb: (s: UpdateStatus) => void): (() => void) => on(EV.updateStatus, cb),
     onMode: (cb: (mode: 'main' | 'widget') => void): (() => void) => on(EV.modeChanged, cb),
+    onShown: (cb: (info: { mode: 'main' | 'widget' }) => void): (() => void) => on(EV.panelShown, cb),
     onNavigate: (cb: (target: NavigateTarget) => void): (() => void) => on(EV.navigate, cb),
     // ★ 主进程主动推的提示（恢复遇重复 / 删盘失败 / 导入汇总）。
     //   没有这条订阅，那几处 broadcast.toast 就是死代码，界面永远收不到。
@@ -189,7 +193,13 @@ const api = {
     save: (input: SnippetInput): Promise<Snippet[]> => ipcRenderer.invoke(CH.snippets.save, input),
     remove: (id: string): Promise<Snippet[]> => ipcRenderer.invoke(CH.snippets.remove, id),
     use: (id: string): Promise<Snippet[]> => ipcRenderer.invoke(CH.snippets.use, id),
+    paste: (id: string): Promise<PasteResult> => ipcRenderer.invoke(CH.snippets.paste, id),
     onChanged: (cb: () => void): (() => void) => on(EV.snippetsChanged, cb),
+  },
+  pin: {
+    open: (payload: PinPayload): Promise<PinResult> => ipcRenderer.invoke(CH.pin.open, payload),
+    closeAll: (): Promise<{ closed: number }> => ipcRenderer.invoke(CH.pin.closeAll),
+    count: (): Promise<number> => ipcRenderer.invoke(CH.pin.count),
   },
   // v1.0.0 ⑥ 整理文件夹：五个方法全走 invoke，写操作回变更后的整张平表。
   folders: {
@@ -201,7 +211,7 @@ const api = {
     remove: (id: string): Promise<FolderDTO[]> => ipcRenderer.invoke(CH.folders.remove, id),
   },
   capabilities,
-};
+} satisfies ClipchanApi;
 
 contextBridge.exposeInMainWorld('clipchan', api);
 

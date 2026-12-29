@@ -9,7 +9,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ClipboardWatcher,
   FAILURE_TRACE_THRESHOLD,
@@ -17,6 +17,7 @@ import {
   LastSeen,
   RICH_HTML_MAX,
   SOURCE_APP_TIMEOUT_MS,
+  hasPrivacyExclusionFormat,
   imageSignature,
   isRenderedPreview,
   isSelfExe,
@@ -224,6 +225,121 @@ function makeSink(): {
     fileSources,
   };
 }
+
+describe('Windows 剪贴板隐私排除格式', () => {
+  const exclude = 'ExcludeClipboardContentFromMonitorProcessing';
+  const history = 'CanIncludeInClipboardHistory';
+  afterEach(() => vi.useRealTimers());
+
+  it('CanIncludeInClipboardHistory 从 DWORD 1 切到 0 时立即停止采集，再切到 1 后恢复', async () => {
+    vi.useFakeTimers();
+    const clip = makeClip({ formats: [history, 'text/plain'], text: 'normal-note' });
+    const readFlag = vi.fn(() => Buffer.from([1, 0, 0, 0]));
+    clip.readBuffer = readFlag;
+    const { sink, texts } = makeSink();
+    const watcher = new ClipboardWatcher({ clip, recorder: sink, intervalMs: 10 });
+    watcher.start();
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      expect(texts).toEqual(['normal-note']);
+      expect(readFlag).toHaveBeenCalledWith(history);
+
+      readFlag.mockReturnValue(Buffer.from([0, 0, 0, 0]));
+      clip.state.text = 'second-note';
+      clip.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(clip.calls).not.toContain('readText');
+      expect(sink.lastSeen.text).toBeNull();
+      expect(texts).toEqual(['normal-note']);
+
+      readFlag.mockReturnValue(Buffer.from([1, 0, 0, 0]));
+      clip.state.text = 'next-note';
+      await vi.advanceTimersByTimeAsync(10);
+      expect(texts).toEqual(['normal-note', 'next-note']);
+    } finally {
+      watcher.stop();
+    }
+  });
+
+  it.each([1, 2])('CanIncludeInClipboardHistory 只有 %i 字节时不读取越界的 DWORD', length => {
+    const clip = makeClip();
+    clip.readBuffer = () => Buffer.alloc(length);
+    expect(hasPrivacyExclusionFormat(clip, [history])).toBe(false);
+  });
+
+  it('格式名不区分大小写，排除监听优先于允许历史', () => {
+    const clip = makeClip();
+    expect(hasPrivacyExclusionFormat(clip, [history, exclude.toUpperCase()])).toBe(true);
+    expect(clip.calls).toEqual([]);
+    clip.has = (name) => name === exclude;
+    expect(hasPrivacyExclusionFormat(clip, ['text/plain'])).toBe(true);
+  });
+
+  it('只读取指定格式的首个小端 DWORD，允许值、短缓冲与缺少接口均不会误判', () => {
+    const clip = makeClip({ noReadBuffer: true });
+    expect(hasPrivacyExclusionFormat(clip, [history])).toBe(false);
+    const read = vi.fn(() => Buffer.alloc(3));
+    clip.readBuffer = read;
+    expect(hasPrivacyExclusionFormat(clip, ['text/plain'])).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(hasPrivacyExclusionFormat(clip, [history])).toBe(false);
+    read.mockReturnValue(Buffer.from([0, 1, 0, 0]));
+    expect(hasPrivacyExclusionFormat(clip, [history])).toBe(false);
+    read.mockReturnValue(Buffer.from([0, 0, 0, 0, 1]));
+    expect(hasPrivacyExclusionFormat(clip, [history.toLowerCase()])).toBe(true);
+    expect(read).toHaveBeenLastCalledWith(history);
+    clip.has = (name) => name === history;
+    expect(hasPrivacyExclusionFormat(clip, ['text/plain'])).toBe(true);
+    clip.readBuffer = () => { throw new Error('正在使用'); };
+    expect(hasPrivacyExclusionFormat(clip, [history])).toBe(true);
+  });
+
+  it.each([exclude, history])('命中 %s 时不读正文、图片、文件或来源，后续普通内容可正常采集', async (flag) => {
+    vi.useFakeTimers();
+    const clip = makeClip({ formats: [flag, 'text/plain'], text: 'vault-demo-entry' });
+    clip.readBuffer = vi.fn(() => Buffer.alloc(4));
+    const { sink, texts, images, files } = makeSink();
+    sink.lastSeen.text = '普通内容';
+    const readFiles = vi.fn(async () => []);
+    const foregroundExe = vi.fn(async () => null);
+    const w = new ClipboardWatcher({ clip, recorder: sink, readFiles, foregroundExe, intervalMs: 10 });
+    w.start();
+    await vi.advanceTimersByTimeAsync(10);
+    clip.state.formats = [flag, 'image/png'];
+    await vi.advanceTimersByTimeAsync(10);
+    clip.state.formats = [flag, 'text/uri-list'];
+    await vi.advanceTimersByTimeAsync(10);
+    expect(clip.calls).not.toContain('readText');
+    expect(clip.calls).not.toContain('readImage');
+    expect(readFiles).not.toHaveBeenCalled();
+    expect(foregroundExe).not.toHaveBeenCalled();
+    expect(sink.lastSeen).toEqual(new LastSeen());
+    expect([texts, images, files]).toEqual([[], [], []]);
+    clip.state.formats = ['text/plain'];
+    clip.state.text = '普通内容';
+    await vi.advanceTimersByTimeAsync(20);
+    w.stop();
+    expect(texts).toEqual(['普通内容']);
+  });
+
+  it('等待文件助手时剪贴板出现排除标记，丢弃回包并跳过文本退路', async () => {
+    vi.useFakeTimers();
+    const clip = makeClip({ formats: ['text/uri-list'] });
+    const { sink, files } = makeSink();
+    const w = new ClipboardWatcher({
+      clip, recorder: sink, intervalMs: 10,
+      readFiles: async () => {
+        clip.state.formats = [exclude, 'text/uri-list'];
+        return ['C:\\demo\\report.txt'];
+      },
+    });
+    w.start();
+    await vi.advanceTimersByTimeAsync(10);
+    w.stop();
+    expect(clip.calls).not.toContain('readText');
+    expect(files).toEqual([]);
+  });
+});
 
 describe('shouldSkipFormats（纯函数）', () => {
   it('文件列表 → skip-files', () => {

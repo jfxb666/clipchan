@@ -48,12 +48,12 @@ describe('resolveKey', () => {
     ).toEqual({ type: 'none' });
   });
 
-  it('★ 只有 Escape 让路：浮层开着时 Ctrl+F / Delete 等照常生效', () => {
+  it('浮层打开时保留查找，禁止删除底下的记录', () => {
     expect(resolveKey(key('f', { ctrl: true }), ctx(false, [], { overlayOpen: true }))).toEqual({
       type: 'focus-search',
     });
     expect(resolveKey(key('Delete'), ctx(false, ['a'], { overlayOpen: true }))).toEqual({
-      type: 'remove-selected',
+      type: 'none',
     });
   });
 
@@ -84,8 +84,8 @@ describe('resolveKey', () => {
     expect(resolveKey(key('ArrowUp'), ctx(true))).toEqual({ type: 'move', delta: -1, fromSearch: true });
   });
 
-  it('搜索框内其它按键一律 none（打字不被拦，Enter 也不粘贴）', () => {
-    for (const k of ['a', 'Enter', 'ArrowLeft', 'ArrowRight', ' ']) {
+  it('搜索框编辑按键交给输入框', () => {
+    for (const k of ['a', 'Delete', 'ArrowLeft', 'ArrowRight', ' ', '1']) {
       expect(resolveKey(key(k), ctx(true, ['a']))).toEqual({ type: 'none' });
     }
   });
@@ -98,7 +98,7 @@ describe('resolveKey', () => {
 
   it('列表内普通字符 → none', () => {
     expect(resolveKey(key('a'), ctx(false))).toEqual({ type: 'none' });
-    expect(resolveKey(key(' '), ctx(false))).toEqual({ type: 'none' });
+    expect(resolveKey(key(' '), ctx(false))).toEqual({ type: 'toggle-inspector' });
   });
 
   it('顺序：搜索框内 Ctrl+M 仍是 merge（修饰键先判，不被 inSearch 吞掉）', () => {
@@ -169,6 +169,30 @@ describe('resolveKey', () => {
   });
 });
 
+describe('搜索与普通编辑框的按键隔离矩阵', () => {
+  const cases: { name: string; event: ReturnType<typeof key>; search: KeyAction }[] = [
+    { name: 'Enter', event: key('Enter'), search: { type: 'paste' } },
+    { name: 'Ctrl+Shift+Enter', event: key('Enter', { ctrl: true, shift: true }), search: { type: 'paste-plain' } },
+    { name: 'Delete', event: key('Delete'), search: { type: 'none' } },
+    { name: 'Ctrl+Delete', event: key('Delete', { ctrl: true }), search: { type: 'clear-unpinned' } },
+    { name: 'Space', event: key(' '), search: { type: 'none' } },
+    { name: '↑', event: key('ArrowUp'), search: { type: 'move', delta: -1, fromSearch: true } },
+    { name: '↓', event: key('ArrowDown'), search: { type: 'move', delta: 1, fromSearch: true } },
+    { name: 'Ctrl+K', event: key('k', { ctrl: true }), search: { type: 'toggle-palette' } },
+    { name: 'Ctrl+\\', event: key('\\', { ctrl: true }), search: { type: 'toggle-inspector' } },
+    ...Array.from('123456789', (name) => ({ name, event: key(name), search: { type: 'none' as const } })),
+  ];
+
+  it.each(cases)('$name 在真实搜索输入框与其他编辑框中按各自规则派发', ({ event, search }) => {
+    const inSearch = resolveKey(event, ctx(true, ['current'], { inEditable: true }));
+    const inEditor = resolveKey(event, ctx(false, ['current'], { inEditable: true }));
+    expect(inSearch).toEqual(search);
+    expect(shouldPreventDefault(inSearch)).toBe(search.type !== 'none');
+    expect(inEditor).toEqual({ type: 'none' });
+    expect(shouldPreventDefault(inEditor)).toBe(false);
+  });
+});
+
 describe('数字键速贴（v1.2 A1）', () => {
   it('★ 非搜索态按 1-9 → paste-index（面板主列表第 N 条）', () => {
     expect(resolveKey(key('1'), ctx(false, ['a']))).toEqual({ type: 'paste-index', index: 1 });
@@ -197,12 +221,38 @@ describe('数字键速贴（v1.2 A1）', () => {
       }),
     ).toEqual({ type: 'none' });
   });
-  it('★ inEditable 只让路数字速贴：Enter 粘贴 / Delete 删除的既有行为不变（早于本批次的约定，另行决策）', () => {
-    expect(resolveKey(key('Enter'), ctx(false, ['a'], { inEditable: true }))).toEqual({ type: 'paste' });
-    expect(resolveKey(key('Delete'), ctx(false, ['a'], { inEditable: true }))).toEqual({
-      type: 'remove-selected',
-    });
+  it('普通编辑框仅放行 Esc 与查找，组合键也不劫持', () => {
+    const editing = ctx(false, ['a'], { inEditable: true });
+    for (const k of ['Enter', 'Delete', ' ', '1', 'ArrowUp', 'ArrowDown', 'k', 't', 's', '\\', 'd', 'm', 'c', 'z']) {
+      for (const mods of [{}, { ctrl: true }, { meta: true, shift: true }]) {
+        expect(resolveKey(key(k, mods), editing)).toEqual({ type: 'none' });
+      }
+    }
+    expect(resolveKey(key('Escape'), editing)).toEqual({ type: 'hide' });
+    expect(resolveKey(key('f', { ctrl: true }), editing)).toEqual({ type: 'focus-search' });
   });
+
+  it('搜索框与列表均可粘贴、打开动作和预览', () => {
+    for (const inSearch of [true, false]) {
+      const context = ctx(inSearch, ['a'], { inEditable: inSearch });
+      expect(resolveKey(key('Enter'), context)).toEqual({ type: 'paste' });
+      expect(resolveKey(key('Enter', { ctrl: true, shift: true }), context)).toEqual({ type: 'paste-plain' });
+      expect(resolveKey(key('K', { ctrl: true }), context)).toEqual({ type: 'toggle-palette' });
+      expect(resolveKey(key('\\', { ctrl: true }), context)).toEqual({ type: 'toggle-inspector' });
+      expect(resolveKey(key('Delete', { ctrl: true }), context)).toEqual({ type: 'clear-unpinned' });
+    }
+  });
+
+  it('列表专属贴图和入队，未修饰的数字才速贴', () => {
+    expect(resolveKey(key('t', { ctrl: true }), ctx(false))).toEqual({ type: 'pin-to-screen' });
+    expect(resolveKey(key('S', { ctrl: true, shift: true }), ctx(false))).toEqual({ type: 'enqueue-stack' });
+    for (const mods of [{ ctrl: true }, { shift: true }, { alt: true }, { meta: true }]) {
+      expect(resolveKey(key('3', mods), ctx(false))).toEqual({ type: 'none' });
+    }
+    expect(resolveKey(key('t', { ctrl: true }), ctx(true))).toEqual({ type: 'none' });
+    expect(resolveKey(key('s', { ctrl: true, shift: true }), ctx(true))).toEqual({ type: 'none' });
+  });
+
   it('数字键在 shouldPreventDefault 覆盖内', () => {
     expect(shouldPreventDefault({ type: 'paste-index', index: 1 })).toBe(true);
   });
@@ -224,6 +274,10 @@ describe('shouldPreventDefault', () => {
       { type: 'paste' },
       { type: 'paste-plain' },
       { type: 'undo' },
+      { type: 'toggle-palette' },
+      { type: 'toggle-inspector' },
+      { type: 'pin-to-screen' },
+      { type: 'enqueue-stack' },
     ];
     for (const action of actions) expect(shouldPreventDefault(action)).toBe(true);
     expect(shouldPreventDefault({ type: 'none' })).toBe(false);

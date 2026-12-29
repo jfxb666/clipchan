@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react';
-import type { ClipItemDTO, KindFilter, ListLayout } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import type { KindFilter, ListLayout } from '../types';
 import { ClipCard } from './ClipCard';
 import { EmptyState } from './EmptyState';
 import { shouldShowFirstRun } from './firstRun';
-import type { ListBodyProps } from './listBody';
+import { cardPropsFor, type ListBodyProps } from './listBody';
 import { MasonryList } from './MasonryList';
 import { SourceGroupList } from './SourceGroupList';
 import { TimelineList } from './TimelineList';
@@ -24,7 +24,7 @@ function ListSkeleton() {
       {Array.from({ length: LIST_SKELETON_ROWS }, (_, index) => (
         <div
           key={index}
-          className="flex animate-pulse items-start gap-snug rounded-card border border-line bg-surface p-snug"
+          className="flex motion-safe:animate-pulse items-start gap-snug rounded-card border border-line bg-surface p-snug"
         >
           <div className="h-4 w-8 shrink-0 rounded-[4px] bg-surface-2" />
           <div className="min-w-0 flex-1">
@@ -45,72 +45,44 @@ function ListSkeleton() {
  * ★ 布局只换「同一批 items 怎么排」，滚动容器与触底分页三种布局共用。
  */
 export function ListPanel({
-  items,
-  kind,
-  q,
-  selectedIds,
-  loading,
-  layout = 'list',
-  onSelect,
-  onPaste,
-  onTogglePin,
-  onHover,
-  onOptimize,
-  onLoadMore,
-  onContextMenu,
-  onDragStart,
-  hasAnyItems = true,
-}: {
-  items: ClipItemDTO[];
+  items, kind, q, selectedIds, loading, layout = 'list', onLoadMore, hasAnyItems = true, ...row
+}: Omit<ListBodyProps, 'term'> & {
   kind: KindFilter;
   q: string;
-  selectedIds: string[];
   loading: boolean;
-  /** 布局模式（v0.4.0）；缺省 'list'，这样 App 未接线时行为不变。 */
   layout?: ListLayout;
-  onSelect: (id: string, opts?: { multi?: boolean }) => void;
-  onPaste: (id: string) => void;
-  onTogglePin: (id: string) => void;
-  onHover?: (id: string | null) => void;
-  /** 打开优化面板并带出全文（计划 Task 7 Step 6）。 */
-  onOptimize?: (id: string) => void;
   onLoadMore: () => void;
-  /** 右键菜单入口；未传则卡片不响应右键。 */
-  onContextMenu?: (id: string, x: number, y: number) => void;
-  /** 拖出到外部应用（v0.6.0）；未传则卡片不可拖。 */
-  onDragStart?: (id: string) => void;
-  /**
-   * 库里到底有没有记录（不是当前筛选后的条数）。
-   * ★ 默认 true：没接线时宁可不显示首次引导，也不要对着一个有记录的库喊「去复制点什么」。
-   */
   hasAnyItems?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  // 换分类 / 换搜索词 / 换布局后回到顶部：三种情况下列表内容都整体变了，
-  // 停在原来的滚动位置会落在毫无关系的一条记录上。
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0 });
-  }, [kind, q, layout]);
+    const tick = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
+
+  const current = selectedIds[0];
+  useEffect(() => {
+    const list = scrollRef.current;
+    if (!list) return;
+    const target = list.querySelector<HTMLElement>('[data-current]');
+    if (target) target.scrollIntoView({ block: 'nearest' });
+    else list.scrollTo({ top: 0 });
+  }, [current, kind, q, layout]);
 
   const showSkeleton = items.length === 0 && loading;
-  const bodyProps: ListBodyProps = {
-    items,
-    selectedIds,
-    term: q,
-    onSelect,
-    onPaste,
-    onTogglePin,
-    onHover,
-    onOptimize,
-    onContextMenu,
-    onDragStart,
-  };
+  const bodyProps: ListBodyProps = { items, selectedIds, term: q, now, ...row };
+  const card = cardPropsFor(bodyProps);
 
   return (
     <div
       ref={scrollRef}
-      className="cc-scroll flex-1 overflow-y-auto px-base py-snug"
+      aria-label="剪贴板记录"
+      role="region"
+      aria-busy={loading}
+      className="cc-scroll min-h-0 min-w-0 flex-1 overflow-y-auto px-snug py-tight"
+      style={{ scrollPaddingTop: layout === 'timeline' || layout === 'source' ? 32 : 8 }}
       onScroll={(event) => {
         const el = event.currentTarget;
         const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -130,21 +102,9 @@ export function ListPanel({
           ) : layout === 'source' ? (
             <SourceGroupList {...bodyProps} />
           ) : (
-            <div className="flex flex-col gap-tight">
+            <div className="flex flex-col gap-[4px]">
               {items.map((item) => (
-                <ClipCard
-                  key={item.id}
-                  item={item}
-                  selected={selectedIds.includes(item.id)}
-                  term={q}
-                  onSelect={onSelect}
-                  onPaste={onPaste}
-                  onTogglePin={onTogglePin}
-                  onHover={onHover}
-                  onOptimize={onOptimize}
-                  onContextMenu={onContextMenu}
-                  onDragStart={onDragStart}
-                />
+                <ClipCard key={item.id} {...card(item)} />
               ))}
             </div>
           )}

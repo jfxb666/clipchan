@@ -407,14 +407,13 @@ describe('PasteService 与真 db 的集成（Review Focus 1）', () => {
       const row = db.getRow(old.id)!;
       expect(row.created_at).toBeGreaterThan(2000);
       expect(row.seq).toBeGreaterThan(2);
-      // 一次性消费：目标已被取走，再取是 null
       expect(helper.calls).toEqual([0x7777]);
     } finally {
       db.close();
     }
   });
 
-  it('真 db + 真 TargetTracker：consume 之后目标清空，第二次粘贴不再粘同一个窗口', async () => {
+  it('真 db + 真 TargetTracker：一次捕获后连续粘贴两条历史和一段文本', async () => {
     const db = openDb(':memory:');
     try {
       const a = db.insertText('甲', { now: 1000 });
@@ -423,19 +422,20 @@ describe('PasteService 与真 db 的集成（Review Focus 1）', () => {
       const tracker = new TargetTracker({ foreground: { foreground: async () => 0x8888 } });
       expect(await tracker.captureTarget(0x9999)).toBe('captured');
       const helper = fakeHelper({ ok: true });
+      const writer = fakeWriter();
       const svc = new PasteService({
         db,
         helper,
         tracker,
         getSettings: () => ({ autoPaste: true }),
-        writer: fakeWriter(),
+        writer,
       });
 
       expect(await svc.pasteItem(a.id)).toEqual({ ok: true });
-      expect(helper.calls).toEqual([0x8888]);
-      // 第二次：目标已用完 → 诚实回退，不再调助手（陈旧 HWND 不复用）
-      expect(await svc.pasteItem(b.id)).toEqual({ ok: false, reason: 'no-target' });
-      expect(helper.calls).toEqual([0x8888]);
+      expect(await svc.pasteItem(b.id)).toEqual({ ok: true });
+      expect(await svc.pasteText('丙')).toEqual({ ok: true });
+      expect(helper.calls).toEqual([0x8888, 0x8888, 0x8888]);
+      expect(writer.texts).toEqual(['甲', '乙', '丙']);
     } finally {
       db.close();
     }

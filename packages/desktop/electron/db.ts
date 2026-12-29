@@ -994,6 +994,10 @@ function sanitizeSettings(input: Partial<Settings>): Settings {
   const d = DEFAULT_SETTINGS;
   return {
     theme: input.theme === undefined ? d.theme : normalizeTheme(input.theme),
+    themePreset: input.themePreset === 'slate' || input.themePreset === 'paper' ? input.themePreset : d.themePreset,
+    uiDensity: input.uiDensity === 'compact' || input.uiDensity === 'comfortable' ? input.uiDensity : d.uiDensity,
+    inspectorOpen: input.inspectorOpen === undefined ? d.inspectorOpen : !!input.inspectorOpen,
+    urlPreviewEnabled: input.urlPreviewEnabled === undefined ? d.urlPreviewEnabled : !!input.urlPreviewEnabled,
     historyLimit: input.historyLimit === undefined ? d.historyLimit : clampInt(input.historyLimit, 1, 9999, d.historyLimit),
     imageBudgetMB: input.imageBudgetMB === undefined ? d.imageBudgetMB : clampInt(input.imageBudgetMB, 1, 102400, d.imageBudgetMB),
     widgetSize: input.widgetSize === undefined ? d.widgetSize : clampInt(input.widgetSize, 240, 400, d.widgetSize),

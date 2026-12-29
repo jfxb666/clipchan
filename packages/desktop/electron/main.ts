@@ -24,6 +24,9 @@ import type {
   NavigateTarget,
   OptimizeRequest,
   OptimizeResult,
+  PasteResult,
+  PinPayload,
+  PinResult,
   Settings,
   SnippetInput,
   TextExportFormat,
@@ -60,9 +63,10 @@ import { applyMode, assetPath, createMainWindow, loadRenderer, resizeBy, setWidg
 import type { WinMode } from './windows';
 import { HelperClient, defaultHelperExePath, packagedHelperExePath } from './helper';
 import { TargetTracker } from './target-tracker';
+import { PIN_COPY_URL, PIN_MAX_WINDOWS, PIN_MIN, buildPinDocumentHtml, computePinBounds, resolvePinSource, type PinDocument } from './pin-window';
 import { PasteService } from './paste';
 import { Recorder } from './recorder';
-import { ClipboardWatcher } from './watcher';
+import { ClipboardWatcher, hasPrivacyExclusionFormat } from './watcher';
 import { Ghost } from './ghost';
 import { FrostedGlass, handleOf } from './frosted';
 import { BurstDetector, showBurstBalloon } from './burst';
@@ -216,6 +220,9 @@ function logError(msg: string): void {
  */
 let captureOverlays: BrowserWindow[] = [];
 let captureTargets: CaptureTarget[] = [];
+const pinWindows = new Map<string, BrowserWindow>();
+const PIN_SCHEME = 'clipchan-pin';
+const pinPages = new Map<string, string>();
 /**
  * 抓屏进行中标记。
  * ★ captureOverlays 要等 await getSources 之后才赋值，光靠它当守卫挡不住连按：
@@ -598,7 +605,18 @@ function setupServices(dataDir: string): void {
   } catch (error) {
     logWarn('[helper] 预热失败：' + String(error));
   }
-  tracker = new TargetTracker({ foreground: helperClient });
+  // 贴图也可能获得焦点，不能用它覆盖连续粘贴的外部目标。
+  tracker = new TargetTracker({
+    foreground: {
+      foreground: async () => {
+        const hwnd = await helperClient?.foreground() ?? 0;
+        for (const pin of pinWindows.values()) {
+          if (hwnd && handleOf(pin) === hwnd) return selfHwnd();
+        }
+        return hwnd;
+      },
+    },
+  });
   frosted = new FrostedGlass({ helper: helperClient });
 
   perf = createPerfWatch({
@@ -661,9 +679,14 @@ function setupServices(dataDir: string): void {
     perf,
   });
 
+  const baseline = () => {
+    // 启动与幽灵模式恢复时也不把受保护的正文留在内存基线里。
+    if (clipboardExcluded()) recorder.lastSeen.reset();
+    else recorder.baseline();
+  };
   ghostSvc = new Ghost({
     watcher,
-    recorder,
+    recorder: { baseline },
     onChange: (state) => {
       rt.ghost = state;
       makeBroadcaster(() => rt.win).ghostChanged(state);
@@ -711,8 +734,24 @@ function setupServices(dataDir: string): void {
     dataDir,
   });
 
-  recorder.baseline();
+  baseline();
   watcher.start();
+}
+
+function clipboardExcluded(): boolean {
+  try {
+    return hasPrivacyExclusionFormat(clipboard, clipboard.availableFormats());
+  } catch {
+    return true;
+  }
+}
+
+function safeReadClipboard(): string {
+  try {
+    return clipboardExcluded() ? '' : clipboard.readText() ?? '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -1052,9 +1091,7 @@ function buildHandlers(): Partial<Record<string, IpcHandler>> {
     },
     // 只读统计：和上面两条写通道相反，回数据、不广播（否则界面拉完统计又触发一次重拉）。
     [CH.items.listTags]: () => needDb().listTags(),
-    // ★ 片段库（v0.6.0）：四个通道都回整表，界面拿返回值直接 setSnippets，不用再查一次。
-    //   广播用 broadcast.send(EV.snippetsChanged) —— Broadcaster 没有 snippetsChanged 方法
-    //   （ipc.ts 不在本任务边界内），send 是它已有的通用出口。
+    // 片段仅复制返回整表，直接粘贴返回实际投递结果；使用次数均只计一次。
     [CH.snippets.list]: () => needDb().listSnippets(),
     [CH.snippets.save]: (_e, input: SnippetInput) => {
       const next = needDb().saveSnippet(input ?? { title: '', content: '' });
@@ -1066,36 +1103,31 @@ function buildHandlers(): Partial<Record<string, IpcHandler>> {
       broadcast.send(EV.snippetsChanged);
       return next;
     },
-    // ★ 「使用」= 复制并贴回目标窗口。界面层只做 `setSnippets(await snippets.use(id))`
-    //   （packages/core/src/ui/App.tsx 的 useSnippet），自己不碰剪贴板也不模拟粘贴 ——
-    //   所以这两步必须在这里做，否则按钮点下去毫无反应。
-    //   pasteText 内部已先写剪贴板、再尝试贴回，且永不抛（失败回诚实的 PasteResult）。
     [CH.snippets.use]: (_e, id: string) => {
       const db = needDb();
       const snippet = db.getSnippet(String(id));
-      const next = db.touchSnippet(String(id));
+      if (!snippet) return db.listSnippets();
+      const expanded = expandSnippet(snippet.content, { now: new Date(), clipboard: safeReadClipboard() });
+      watcher?.suppressNext();
+      clipboard.writeText(expanded);
+      const next = db.touchSnippet(snippet.id);
       broadcast.send(EV.snippetsChanged);
-      const svc = pasteSvc;
-      if (snippet && svc) {
-        // ★ 模板原文不可变——变量是「使用时」语义，只在使用瞬间展开（db 里存的永远是模板）。
-        //   剪贴板文本与 ClipboardWatcher 同源：直接读 electron 的 clipboard 模块；
-        //   读不到/读挂给 ''，让 {{剪贴板}} 展开为空串而不是字面残留占位。
-        let clipText = '';
-        try {
-          clipText = clipboard.readText() ?? '';
-        } catch {
-          clipText = '';
-        }
-        const expanded = expandSnippet(snippet.content, { now: new Date(), clipboard: clipText });
-        void svc.pasteText(expanded).then((result) => {
-          // 区分两种失败：no-target 是"已复制、只是没处可贴"，其余是压根没写进剪贴板。
-          if (result.ok) return;
-          if (result.reason === 'no-target') broadcast.toast('片段已复制，但没有可粘贴的目标窗口', 'info');
-          else broadcast.toast('片段复制失败', 'warn');
-        });
-      }
       return next;
     },
+    [CH.snippets.paste]: async (_e, id: string): Promise<PasteResult> => {
+      const db = needDb();
+      const snippet = db.getSnippet(String(id));
+      if (!snippet) return { ok: false, reason: 'missing' };
+      const svc = pasteSvc;
+      if (!svc) return { ok: false, reason: 'send-failed' };
+      const expanded = expandSnippet(snippet.content, { now: new Date(), clipboard: safeReadClipboard() });
+      db.touchSnippet(snippet.id);
+      broadcast.send(EV.snippetsChanged);
+      return await svc.pasteText(expanded);
+    },
+    [CH.pin.open]: (_e, payload: PinPayload) => openPin(payload),
+    [CH.pin.closeAll]: () => closeAllPins(),
+    [CH.pin.count]: () => pinWindows.size,
     // ★ v1.0.0 ⑥ 整理文件夹：五个通道与 snippets 同一范式 —— 写操作回**变更后的整表**，
     //   界面拿返回值直接重建树，不用再补一次 list。list 只读，不进广播。
     [CH.folders.list]: () => needDb().listFolders(),
@@ -1275,6 +1307,136 @@ function needWin(): BrowserWindow {
 function requireDb(): Db {
   if (!rt.db) throw dbUnavailableError();
   return rt.db;
+}
+
+// ---------------- 屏幕置顶参考窗 ----------------
+
+function closeAllPins(): { closed: number } {
+  let closed = 0;
+  for (const pin of pinWindows.values()) {
+    if (pin.isDestroyed()) continue;
+    pin.destroy();
+    closed++;
+  }
+  return { closed };
+}
+
+/** Chromium 会拒绝过长的 data: URL。用贴图专属内存会话提供一次性页面，地址里只含随机 id。 */
+async function loadPinPage(win: BrowserWindow, doc: PinDocument): Promise<void> {
+  const local = win.webContents.session.protocol;
+  if (!local.isProtocolHandled(PIN_SCHEME)) {
+    local.handle(PIN_SCHEME, request => {
+      const html = pinPages.get(request.url);
+      if (!html) return new Response(null, { status: 404 });
+      pinPages.delete(request.url);
+      return new Response(html, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    });
+  }
+  const url = PIN_SCHEME + '://local/' + randomUUID();
+  pinPages.set(url, buildPinDocumentHtml(doc));
+  try {
+    await win.loadURL(url);
+  } finally {
+    pinPages.delete(url);
+  }
+}
+
+/** 显式文本优先，只有未提供有效正文时才查历史。文件记录仅显示文件名。 */
+function pinContent(payload: PinPayload): PinDocument | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const { title } = payload;
+  if (title !== undefined && typeof title !== 'string') return null;
+  const caption = title?.trim().slice(0, 120);
+  const source = resolvePinSource(payload, TEXT_LIMIT);
+  if (!source) return null;
+  if ('text' in source) return { kind: 'text', title: caption || '文本贴图', text: source.text };
+  const { itemId } = source;
+  const db = requireDb();
+  const row = db.getRow(itemId);
+  if (!row || row.deleted_at !== null) return null;
+  if (row.kind === 'image') {
+    const url = imageUrlFor(row.image_path);
+    const file = url && resolveImageRequest(url, rt.dataDir);
+    if (!file) return null;
+    const image = nativeImage.createFromPath(file);
+    if (image.isEmpty()) return null;
+    // 库中原图也可能是 JPEG。统一转成真实 PNG，页面只放行这一种格式。
+    const imageDataUrl = 'data:image/png;base64,' + image.toPNG().toString('base64');
+    return { kind: 'image', title: caption || '图片贴图', imageDataUrl, ...image.getSize() };
+  }
+  const body = row.kind === 'files'
+    ? db.getFilePaths(itemId).map(file => path.win32.basename(file)).filter(Boolean).join('\n')
+    : db.getText(itemId);
+  if (!body) return null;
+  return { kind: 'text', title: caption || (row.kind === 'files' ? '文件列表' : '文本贴图'), text: body };
+}
+
+function copyPin(win: BrowserWindow, doc: PinDocument): void {
+  let copied = false;
+  try {
+    if (doc.kind === 'image') {
+      const image = nativeImage.createFromDataURL(doc.imageDataUrl ?? '');
+      if (!image.isEmpty()) {
+        watcher?.suppressNext();
+        clipboard.writeImage(image);
+        copied = true;
+      }
+    } else if (doc.text) {
+      watcher?.suppressNext();
+      clipboard.writeText(doc.text);
+      copied = true;
+    }
+  } catch {
+    // 剪贴板被占用时在贴图按钮上显示失败，不输出用户内容。
+  }
+  void win.webContents.executeJavaScript(
+    `window.dispatchEvent(new CustomEvent('pin-copy-result', { detail: ${copied} }))`
+  ).catch(() => {});
+}
+
+async function openPin(payload: PinPayload): Promise<PinResult> {
+  const fail = (reason: string): PinResult => ({ ok: false, count: pinWindows.size, reason });
+  if (pinWindows.size >= PIN_MAX_WINDOWS) return fail('最多同时置顶 12 个贴图窗口');
+  let win: BrowserWindow | undefined;
+  try {
+    const doc = pinContent(payload);
+    if (!doc) return fail('贴图内容不可用');
+    // 使用第一个空位，关闭中间某个窗口后新贴图也不会盖住最后一个窗口。
+    let slot = 0;
+    while (pinWindows.has('pin-' + slot)) slot++;
+    const pinId = 'pin-' + slot;
+    const wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const pin = new BrowserWindow({
+      ...computePinBounds({ ...doc, offsetIndex: slot }, wa),
+      minWidth: PIN_MIN.width, minHeight: PIN_MIN.height,
+      show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+      alwaysOnTop: true, skipTaskbar: true, resizable: true, maximizable: false, minimizable: false,
+      webPreferences: {
+        sandbox: true, nodeIntegration: false, contextIsolation: true, spellcheck: false,
+        devTools: false, partition: 'clipchan-pins',
+      },
+    });
+    win = pin;
+    pinWindows.set(pinId, pin);
+    pin.once('closed', () => pinWindows.delete(pinId));
+    pin.webContents.on('will-navigate', event => event.preventDefault());
+    pin.webContents.setWindowOpenHandler(({ url }) => {
+      if (url === PIN_COPY_URL) copyPin(pin, doc);
+      return { action: 'deny' };
+    });
+    pin.webContents.once('render-process-gone', () => {
+      if (!pin.isDestroyed()) pin.destroy();
+    });
+    await loadPinPage(pin, doc);
+    if (pin.isDestroyed()) return fail('贴图窗口已关闭');
+    pin.show();
+    return { ok: true, pinId, count: pinWindows.size };
+  } catch {
+    if (win && !win.isDestroyed()) win.destroy();
+    return fail('打开贴图失败');
+  }
 }
 
 // ---------------- 截图会话（v0.5.0 T6） ----------------
@@ -1599,6 +1761,7 @@ function needUrlMeta(): UrlMetaApi {
  *   再抓一次纯属浪费一次对外请求。
  */
 function prefetchUrlPreview(id: string): void {
+  if (!rt.settings?.urlPreviewEnabled) return;
   try {
     const db = requireDb();
     const url = normalizeUrl(db.getText(id));
@@ -1612,7 +1775,7 @@ function prefetchUrlPreview(id: string): void {
     void (async () => {
       try {
         const preview = await needUrlMeta().fetchPreview(url);
-        if (!preview) return;
+        if (!preview || !rt.settings?.urlPreviewEnabled) return;
         // 二次确认行还在：抓取期间用户可能已经把这条删了/清空回收站。
         if (!requireDb().getRow(id)) return;
         requireDb().upsertUrlPreview(preview);
@@ -1673,9 +1836,11 @@ async function switchMode(mode: WinMode): Promise<void> {
       const outcome = await withTimeout(tracker.captureTarget(self), PANEL_TARGET_TIMEOUT_MS);
       if (outcome === null) logWarn('[tracker] 捕获前台窗口超时，沿用上一次的目标');
     }
+    if (!rt.win || rt.win.isDestroyed() || rt.mode !== mode) return;
     applyMode(rt.win, mode, rt.settings?.widgetSize);
     rt.win.show();
     rt.win.focus();
+    rt.win.webContents.send(EV.panelShown, { mode });
     void applyFrosted(true);
   }
 }
@@ -1706,10 +1871,22 @@ function registerHotkeysNow(): void {
   if (!settings) return;
   rt.hotkeyStatus = registerHotkeys(settings, {
     onActivate: () => {
+      if (rt.win && !rt.win.isDestroyed() && rt.win.isVisible() && rt.mode === 'main') {
+        void applyFrosted(false);
+        rt.win.hide();
+        return;
+      }
       void switchMode('main');
       navigateTo('list');
     },
-    onWidget: () => void switchMode('widget'),
+    onWidget: () => {
+      if (rt.win && !rt.win.isDestroyed() && rt.win.isVisible() && rt.mode === 'widget') {
+        void applyFrosted(false);
+        rt.win.hide();
+        return;
+      }
+      void switchMode('widget');
+    },
     // 截图由 overlay 自己收尾（finish/cancel 都会 cancelCapture），这里不 await。
     onCapture: () => void beginCapture(),
   });
@@ -1856,7 +2033,9 @@ async function runSmoke(): Promise<void> {
 // ---------------- 启动 ----------------
 
 function main(): void {
-  const first = enforceSingleInstance({
+  // 在 Chromium 初始化会话前就隔离冒烟目录，也不向正在运行的客户端申请实例锁。
+  if (SMOKE) rt.dataDir = setupDataDir();
+  const first = SMOKE || enforceSingleInstance({
     requestLock: () => app.requestSingleInstanceLock(),
     onSecondInstance: () => {
       if (rt.win && !rt.win.isDestroyed()) {
@@ -1880,7 +2059,7 @@ function main(): void {
   });
 
   void app.whenReady().then(() => {
-    rt.dataDir = setupDataDir();
+    if (!SMOKE) rt.dataDir = setupDataDir();
     // ★ 日志尽早开：setupDataDir() 之前拿不到 dataDir（SMOKE 还要改写 userData），
     //   所以这是能落盘的第一个位置。之后所有 warn/error 才有人接住。
     logSink = createLogSink({ dir: logsDir(rt.dataDir) });
@@ -2121,6 +2300,7 @@ function main(): void {
 }
 
 app.on('will-quit', () => {
+  closeAllPins();
   // ★ 第二实例拿不到单实例锁时会走 app.quit()，此时 app 还没 ready，
   //   globalShortcut.unregisterAll() 会抛「cannot be used before the app is ready」
   //   并弹出主进程 JS 错误框（真机实测：双击第二次 exe 必现）。

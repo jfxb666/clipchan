@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bookmark, ClipboardPaste, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bookmark, ClipboardPaste, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Snippet, SnippetInput } from '../types';
 import { cn } from './util';
+import { getPlatform } from '../platform/adapter';
+import { useClipStore } from '../state/store';
 import {
   SNIPPET_CONFIRM_TTL_MS,
   SNIPPET_CONTENT_MAX,
@@ -24,7 +26,7 @@ import {
  * 新建与编辑共用同一个就地表单（展开在列表顶部），不弹 modal：片段内容常常是
  * 从别处粘来的一大段，modal 里的 textarea 高度受限，就地展开能占满整屏。
  *
- * 所有平台调用都由 App 注入（与 SettingsView / TrashView 一致），组件不碰 getPlatform。
+ * 直贴由宿主展开变量并投递。仅复制继续走 onUse，避免重复增加使用次数。
  */
 export interface SnippetViewProps {
   snippets: Snippet[];
@@ -114,27 +116,29 @@ function SnippetForm({
   );
 }
 
-/** 单条片段：标题 / 预览 / 元信息 + 使用、编辑、删除三个图标按钮。 */
+/** 单条片段：标题 / 预览 / 元信息 + 直贴、复制、编辑及删除。 */
 function SnippetRow({
   snippet,
   pending,
+  busy,
   onUse,
   onEdit,
   onRemove,
 }: {
   snippet: Snippet;
   pending: boolean;
+  busy: boolean;
   onUse: () => void;
   onEdit: () => void;
   onRemove: () => void;
 }) {
   return (
-    <div className="flex items-start gap-snug rounded-card border border-line bg-surface p-snug shadow-card">
-      <div className="mt-[2px] flex h-6 w-6 shrink-0 items-center justify-center rounded-button bg-surface-2 text-ink-3">
+    <div className="flex flex-wrap items-start gap-snug rounded-card border border-line bg-surface p-snug shadow-card">
+      <div className="mt-[2px] flex h-6 w-6 shrink-0 items-center justify-center rounded-button bg-surface-2 text-ink-2">
         <Bookmark size={12} aria-hidden />
       </div>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[96px] flex-1">
         <p className="truncate text-[13px] leading-[1.6] text-ink">{snippetLabel(snippet)}</p>
         <p className="mt-[2px] line-clamp-2 break-all text-[12px] leading-[1.6] text-ink-2">
           {snippetPreview(snippet.content)}
@@ -144,14 +148,20 @@ function SnippetRow({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-[2px]">
+      <div className="flex flex-wrap items-center gap-[4px] text-[12px]">
         <button
           type="button"
-          title="粘贴这条片段"
-          onClick={onUse}
-          className="shrink-0 rounded-full p-[3px] text-ink-3 opacity-60 transition-colors hover:opacity-100 hover:text-primary"
+          title="展开变量并贴回原窗口"
+          disabled={busy}
+          onClick={() => void useClipStore.getState().runPaste({
+            send: () => getPlatform().snippets.paste(snippet.id),
+          })}
+          className="cc-control bg-primary text-on-primary"
         >
-          <ClipboardPaste size={14} aria-hidden />
+          <ClipboardPaste size={14} aria-hidden />直接粘贴
+        </button>
+        <button type="button" disabled={busy} onClick={onUse} className="cc-control bg-surface-2 text-ink">
+          <Copy size={14} aria-hidden />仅复制
         </button>
         <button
           type="button"
@@ -187,6 +197,7 @@ export function SnippetView({
   onRemove,
   onUse,
 }: SnippetViewProps) {
+  const busy = useClipStore((state) => state.pastingId !== null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
 
@@ -253,6 +264,7 @@ export function SnippetView({
                 key={snippet.id}
                 snippet={snippet}
                 pending={pendingRemove === snippet.id}
+                busy={busy}
                 onUse={() => onUse(snippet.id)}
                 onEdit={() =>
                   setDraft({ id: snippet.id, title: snippet.title, content: snippet.content })

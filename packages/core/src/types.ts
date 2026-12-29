@@ -177,12 +177,20 @@ export interface UpdateStatus {
 }
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
+export type UiDensity = 'compact' | 'comfortable';
+export type ThemePreset = 'slate' | 'paper';
 
 /** 列表布局模式（v0.4.0）：只是 list 视图内部的排列方式，不是新的 View。 */
 export type ListLayout = 'list' | 'timeline' | 'masonry' | 'source';
 
 export interface Settings {
   theme: ThemeMode;
+  /** 配色预设与明暗模式独立。 */
+  themePreset: ThemePreset;
+  uiDensity: UiDensity;
+  inspectorOpen: boolean;
+  /** 只控制联网抓取，本地 URL 解析始终可用。 */
+  urlPreviewEnabled: boolean;
   historyLimit: number;
   imageBudgetMB: number;
   widgetSize: number;
@@ -211,6 +219,10 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'auto',
+  themePreset: 'slate',
+  uiDensity: 'compact',
+  inspectorOpen: true,
+  urlPreviewEnabled: false,
   historyLimit: 200,
   imageBudgetMB: 512,
   widgetSize: 280,
@@ -323,6 +335,20 @@ export interface PasteResult {
    * - `missing`：记录还在但内容没了（文件路径列表为空、原文件被删）
    */
   reason?: 'no-target' | 'elevated' | 'send-failed' | 'missing';
+}
+
+/** 屏幕置顶使用记录 id 或临时纯文本，不改变记录的收藏状态。 */
+export interface PinPayload {
+  itemId?: string;
+  text?: string;
+  title?: string;
+}
+
+export interface PinResult {
+  ok: boolean;
+  pinId?: string;
+  count?: number;
+  reason?: string;
 }
 
 export interface Capabilities {
@@ -629,6 +655,8 @@ export interface ClipchanApi {
     setAutoStart(on: boolean): Promise<boolean>;
     openDataFolder(): Promise<void>;
     onMode(cb: (mode: 'main' | 'widget') => void): () => void;
+    /** 每次显示时触发，即使面板模式没变。 */
+    onShown(cb: (info: { mode: 'main' | 'widget' }) => void): () => void;
     /** 托盘「设置…」/ 热键唤出：要求界面切到某个视图。 */
     onNavigate(cb: (target: NavigateTarget) => void): () => void;
     /**
@@ -660,7 +688,14 @@ export interface ClipchanApi {
     remove(id: string): Promise<Snippet[]>;
     /** 把片段写进剪贴板并累计使用次数（不贴回窗口，避免误伤当前焦点）。 */
     use(id: string): Promise<Snippet[]>;
+    /** 展开片段变量后直接粘贴回原窗口。 */
+    paste(id: string): Promise<PasteResult>;
     onChanged(cb: () => void): () => void;
+  };
+  pin: {
+    open(payload: PinPayload): Promise<PinResult>;
+    closeAll(): Promise<{ closed: number }>;
+    count(): Promise<number>;
   };
   /**
    * v1.0.0 ⑥：整理文件夹。

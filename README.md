@@ -9,9 +9,9 @@
 
   <p>
     <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square&logo=windows11&logoColor=white">
-    <img alt="release" src="https://img.shields.io/badge/release-v1.1.0-2ea44f?style=flat-square">
+    <img alt="release" src="https://img.shields.io/badge/release-v2.0.0-2ea44f?style=flat-square">
     <img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
-    <img alt="tests" src="https://img.shields.io/badge/tests-1740%20passing-brightgreen?style=flat-square">
+    <img alt="tests" src="https://img.shields.io/badge/tests-2058%20passing-brightgreen?style=flat-square">
     <img alt="electron" src="https://img.shields.io/badge/Electron-37-47848F?style=flat-square&logo=electron&logoColor=white">
     <img alt="react" src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black">
     <img alt="sqlite" src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white">
@@ -48,12 +48,24 @@ Clipchan 是给「一天到晚在复制粘贴」的人做的：
 
 ## 功能
 
+### v2.0.0 核心升级
+
+| 能力 | 说明 |
+| --- | --- |
+| **Modern Slate / Warm Paper 双预设工作台** | 两套配色预设 × 明暗主题 × `compact`/`comfortable` 密度；左侧精简目的地导航、双行工具栏，右侧 `InspectorPane` 实时智能预览检查器 |
+| **`Ctrl+K` 命令面板** | 集中列出当前记录可执行的动作、复制、直接粘贴与置顶；唤起即聚焦搜索框、默认选中首条，支持标签、关键词、快捷键联合筛选与键盘循环 |
+| **23 种本地 0ms 智能识别与转换** | 色值、JSON、Unix 时间戳、URL 参数、Base64 本地结构化识别；HEX/RGB/HSL 互转、JSON 美化/压缩、行去重/排序/去空行、命名风格转换、信息提取、Markdown 包装 |
+| **顺序粘贴队列（Paste Stack）** | FIFO 顺序 / LIFO 逆序入队，预览下一条与剩余条数；成功才出队，失败保留队首并提示，可重试或跳过 |
+| **屏幕贴图置顶（Pin-to-Screen）** | `Ctrl+T` 最多弹出 12 个无边框置顶参考窗，支持图片、文本、代码、文件列表与转换预览结果，100%/75%/50% 透明度切换、一键复制、双击或 `Esc` 关闭 |
+| **零延迟搜索粘贴闭环** | 唤起即聚焦搜索，防抖 `flushQuery()` 消除错贴；搜索框按 <kbd>Enter</kbd> 直贴，失败醒目横幅提示、成功后自动收起；多屏跟随鼠标并记忆尺寸，连续粘贴保留目标窗口，中文输入法 IME 保护 |
+| **隐私合规与可靠性** | 严格尊重 Windows `ExcludeClipboardContentFromMonitorProcessing` 与 `CanIncludeInClipboardHistory = 0` 剪贴板排除格式；公网链接标题预览默认关闭，需在设置中主动开启；`--smoke` 单实例隔离 |
+
 ### 历史与粘贴
 
 | 能力 | 说明 |
 | --- | --- |
 | **唤起即用** | <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> 唤出 900×620 面板，出现在鼠标所在显示器中间偏上；<kbd>Alt</kbd>+<kbd>C</kbd> 唤出常驻小组件 |
-| **双击粘贴** | 点一下写剪贴板，双击直接粘回**刚才那个窗口**（不用手动切回去按 <kbd>Ctrl</kbd>+<kbd>V</kbd>） |
+| **双击粘贴** | 单击选中并在右侧预览，双击或按 <kbd>Enter</kbd> 直接粘回**刚才那个窗口**（不用手动切回去按 <kbd>Ctrl</kbd>+<kbd>V</kbd>） |
 | **四种排列** | 列表 / 时间轴 / 瀑布流 / 按来源，滚到底自动加载下一页 |
 | **富文本保真** | 从网页、Word、Excel 复制的内容，粘回 Office 加粗和表格都还在 |
 | **代码高亮** | 自动猜语言，支持 13 种（JS/TS/Python/Java/C#/C++/Go/Rust/JSON/XML/CSS/Shell/SQL） |
@@ -62,7 +74,7 @@ Clipchan 是给「一天到晚在复制粘贴」的人做的：
 | **截图标注** | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd>，五种工具（矩形/箭头/画笔/文字/马赛克），多显示器支持 |
 | **OCR** | 图片右键「识别文字」，中英文，识别前自动放大 4 倍 |
 | **回收站** | 删除先进回收站，<kbd>Ctrl</kbd>+<kbd>Z</kbd> 3 秒内撤销，恢复回到原时间位置 |
-| **片段库** | 常发的地址、签名、命令存起来，点一下直接粘 |
+| **片段库** | 常发的地址、签名、命令存起来，拆分为「直接粘贴」与「仅复制」，按投递时的上下文展开变量 |
 
 ### v1.0.0 新增的七件事
 
@@ -107,7 +119,7 @@ Clipchan 是给「一天到晚在复制粘贴」的人做的：
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| **安装版（推荐）** | `Clipchan-Setup-1.1.0.exe` | 77 MB 安装包，装完占 291 MB 磁盘，**启动 0.3 秒级**，支持自动更新 |
+| **安装版（推荐）** | `Clipchan-Setup-2.0.0.exe` | 77 MB 安装包，装完占 291 MB 磁盘，**启动 0.3 秒级**，支持自动更新 |
 | 免安装版 | `Clipchan.exe` | 单文件，双击即用。但它是个自解压包，**每次双击都要先把 291 MB 解到 `%TEMP%` 再启动**，本机实测 3.1 秒、慢机器上十几秒。只在不能安装的场合用 |
 
 安装版装完托盘出现图标，按 <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> 唤起面板。卸载走「设置 → 应用」或安装目录里的 `Uninstall Clipchan.exe`。
@@ -175,7 +187,7 @@ C# 原生助手（CF_HDROP / DWM 毛玻璃）
 - **单进程优先**：能放渲染层的都放渲染层，只有碰系统能力（剪贴板原生格式、DWM、tesseract）才下主进程。
 - **零服务器**：没有后端、没有数据库服务、没有对象存储。更新走 GitHub Releases，AI 走用户自己的 Key。
 - **诚实降级**：助手进程不可用、系统加密不可用、模型没按格式返回、目标窗口失效 —— 每一种都如实告诉用户发生了什么，绝不假装成功。
-- **测试 1670 条**：`packages/**/*.spec.ts`，覆盖算法、状态机、数据库迁移、IPC 契约、更新状态映射。
+- **测试 2058 条**：`packages/**/*.spec.ts`，覆盖算法、状态机、数据库迁移、IPC 契约、更新状态映射。
 
 ## 开发
 
@@ -183,9 +195,9 @@ C# 原生助手（CF_HDROP / DWM 毛玻璃）
 pnpm install      # pnpm 11 的构建脚本许可写在 pnpm-workspace.yaml 的 allowBuilds 里
 pnpm dev          # 开发模式（Vite + Electron 热重载）
 pnpm typecheck    # tsc -b
-pnpm test         # vitest run：85 个文件 / 1670 个用例
+pnpm test         # vitest run：100 个文件 / 2058 个用例
 pnpm build:helper # 编译 C# 原生助手 → packages/desktop/helper/dist/clipchan-helper.exe
-pnpm smoke:main   # 主进程冒烟（13 项断言，跑前先退出已在运行的 Clipchan）
+pnpm smoke:main   # 主进程冒烟（13 项断言，--smoke 单实例隔离，不干扰已运行的 Clipchan）
 pnpm build        # 打包 → release/Clipchan.exe 与 release/Clipchan-Setup-<版本>.exe
 ```
 
@@ -219,7 +231,8 @@ pnpm build        # 打包 → release/Clipchan.exe 与 release/Clipchan-Setup-<
 
 ## 更新日志
 
-- **v1.1.0**（当前）— 全面体检版：搜索更快（表达式搜索一次返回）、批量操作不闪、升级失败不再白屏（自动备份+降级启动）、数据库与回收站多项提速、生产构建去源码映射。[完整说明](docs/release-notes-1.1.0.md)
+- **v2.0.0**（当前）— 全面大版本：Modern Slate / Warm Paper 双预设分栏工作台、`Ctrl+K` 命令面板、23 种 0ms 本地智能识别与转换、FIFO/LIFO 顺序粘贴队列、屏幕贴图置顶、零延迟搜索粘贴闭环、隐私排除格式与链接预览默认关闭。[完整说明](docs/release-notes-2.0.0.md)
+- **v1.1.0** — 全面体检版：搜索更快（表达式搜索一次返回）、批量操作不闪、升级失败不再白屏（自动备份+降级启动）、数据库与回收站多项提速、生产构建去源码映射。[完整说明](docs/release-notes-1.1.0.md)
 - **v1.0.0** — AI 助手、搜索语法、智能整理、链接预览、图片去重、二维码识别、Key 加密、自动备份、包体瘦身 10.6 MB。[完整说明](docs/release-notes-1.0.0.md)
 - 更早的版本见 [Releases](https://github.com/jfxb666/clipchan/releases) 与 [docs/](docs/)。
 

@@ -99,6 +99,9 @@ body,
 .gap-tight {
   gap: 8px;
 }
+.gap-pane {
+  gap: var(--cc-pane-gap);
+}
 .gap-\[4px\] {
   gap: 4px;
 }
@@ -441,6 +444,12 @@ body,
 .bg-badge-image {
   background-color: var(--cc-badge-image-bg);
 }
+.bg-badge-files {
+  background-color: var(--cc-badge-files-bg);
+}
+.bg-glass {
+  background-color: var(--cc-glass);
+}
 .bg-surface {
   background-color: var(--cc-surface);
 }
@@ -476,6 +485,15 @@ body,
 }
 .text-danger {
   color: var(--cc-danger);
+}
+.text-danger-ink {
+  color: var(--cc-danger-ink);
+}
+.text-accent-ink {
+  color: var(--cc-accent-ink);
+}
+.text-warm-ink {
+  color: var(--cc-warm-ink);
 }
 .opacity-70 {
   opacity: 0.7;
@@ -633,4 +651,81 @@ body,
 
 .last\:border-b-0:last-child {
   border-bottom-width: 0px;
+}
+
+/* 检查器、命令面板和顺序队列。保留 Tailwind 任意值选择器的完整转义。 */
+.fixed { position: fixed; }
+.inset-0 { inset: 0; }
+.z-\[90\] { z-index: 90; }
+.m-0 { margin: 0; }
+.block { display: block; }
+.h-\[64px\] { height: 64px; }
+.max-h-\[160px\] { max-height: 160px; }
+.max-h-\[40vh\] { max-height: 40vh; }
+.max-h-\[48vh\] { max-height: 48vh; }
+.max-h-\[80vh\] { max-height: 80vh; }
+.min-w-\[96px\] { min-width: 96px; }
+.max-w-\[40\%\] { max-width: 40%; }
+.max-w-\[460px\] { max-width: 460px; }
+.cursor-pointer { cursor: pointer; }
+.select-text { user-select: text; }
+.resize-y { resize: vertical; }
+.justify-end { justify-content: flex-end; }
+.justify-between { justify-content: space-between; }
+.overflow-auto { overflow: auto; }
+.whitespace-normal { white-space: normal; }
+.whitespace-pre-wrap { white-space: pre-wrap; }
+.break-words { overflow-wrap: break-word; }
+.break-all { word-break: break-all; }
+.border-line-strong { border-color: var(--cc-border-strong); }
+.p-tight { padding: 8px; }
+.font-sans { font-family: var(--cc-font); }
+.leading-relaxed { line-height: 1.625; }
+.underline { text-decoration-line: underline; }
+.backdrop-blur-xl {
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+
+/* 工作台的尺寸、两行工具栏、分栏和窄屏卡片。 */
+.w-\[72px\] { width: 72px; }
+.w-\[56px\] { width: 56px; }
+.w-\[48px\] { width: 48px; }
+.w-\[320px\] { width: 320px; }
+.w-\[3px\] { width: 3px; }
+.w-8 { width: 32px; }
+.h-8 { height: 32px; }
+.h-\[36px\] { height: 36px; }
+.h-\[48px\] { height: 48px; }
+.max-w-full { max-width: 100%; }
+.max-w-\[128px\] { max-width: 128px; }
+.min-h-\[34px\] { min-height: 34px; }
+.top-0 { top: 0; }
+.top-full { top: 100%; }
+.z-\[1\] { z-index: 1; }
+.z-\[60\] { z-index: 60; }
+.sticky { position: sticky; }
+.overflow-x-auto { overflow-x: auto; }
+.border-l { border-left-width: 1px; border-left-style: solid; }
+.border-danger { border-color: var(--cc-danger); }
+.rounded-\[4px\] { border-radius: 4px; }
+.mx-snug { margin-inline: 12px; }
+.mt-\[4px\] { margin-top: 4px; }
+.mb-tight { margin-bottom: 8px; }
+.p-\[6px\] { padding: 6px; }
+.leading-\[15px\] { line-height: 15px; }
+.leading-\[16px\] { line-height: 16px; }
+.leading-\[18px\] { line-height: 18px; }
+.group:hover .group-hover\:bg-surface-2 { background-color: var(--cc-surface-2); }
+.focus-within\:border-primary:focus-within { border-color: var(--cc-primary); }
+@media (max-width: 780px) {
+  .max-\[780px\]\:hidden { display: none; }
+}
+@media (max-width: 640px) {
+  .max-\[640px\]\:flex-wrap { flex-wrap: wrap; }
+  .max-\[640px\]\:basis-full { flex-basis: 100%; }
+}
+@media (max-width: 520px) {
+  .max-\[520px\]\:w-full { width: 100%; }
+  .max-\[520px\]\:justify-end { justify-content: flex-end; }
 }

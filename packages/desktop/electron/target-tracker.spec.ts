@@ -34,10 +34,22 @@ describe('TargetTracker.noteForeground（唤起时捕获的 pending 槽位）', 
 });
 
 describe('TargetTracker.captureTarget（生产调用路径：show() 之前捕获）', () => {
-  it('查到外部窗口 → captured，并写进 pending 供 consume 取走', async () => {
+  it('一次唤起后连续三次粘贴命中同一个外部窗口', async () => {
     const t = new TargetTracker({ foreground: { foreground: async () => 0x1001 } });
     expect(await t.captureTarget(SELF)).toBe('captured');
-    expect(t.consume()).toBe(0x1001);
+    expect(t.lastForeign()).toBe(0x1001);
+    expect([t.consume(), t.consume(), t.consume()]).toEqual([0x1001, 0x1001, 0x1001]);
+  });
+
+  it('查到自己只清 pending，下一次外部捕获会替换旧目标', async () => {
+    const values = [0x1001, 0x3003, SELF, 0x4004];
+    const t = new TargetTracker({ foreground: { foreground: async () => values.shift() ?? 0 } });
+    await t.captureTarget(SELF);
+    await t.notePanelShown(SELF);
+    expect(await t.captureTarget(SELF)).toBe('self');
+    expect(t.consume()).toBe(0x3003);
+    expect(await t.captureTarget(SELF)).toBe('captured');
+    expect([t.consume(), t.consume()]).toEqual([0x4004, 0x4004]);
   });
 
   it('查到的是自己 → self，pending 保持为空', async () => {
@@ -46,12 +58,16 @@ describe('TargetTracker.captureTarget（生产调用路径：show() 之前捕获
     expect(t.consume()).toBeNull();
   });
 
-  it('查不到（0）→ unavailable，且不清掉已有目标（宁可粘错也别丢目标）', async () => {
-    const values = [0x1001, 0];
+  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('无效句柄 %s 不覆盖两槽', async (invalid) => {
+    const values = [invalid, 0x1001, 0x3003, invalid];
     const t = new TargetTracker({ foreground: { foreground: async () => values.shift() ?? 0 } });
+    expect(await t.captureTarget(SELF)).toBe('unavailable');
+    expect(t.consume()).toBeNull();
     await t.captureTarget(SELF);
+    await t.notePanelShown(SELF);
     expect(await t.captureTarget(SELF)).toBe('unavailable');
     expect(t.consume()).toBe(0x1001);
+    expect(t.consume()).toBe(0x3003);
   });
 
   it('助手抛异常 / 没有来源 → unavailable，不抛异常', async () => {
@@ -71,28 +87,21 @@ describe('TargetTracker.captureTarget（生产调用路径：show() 之前捕获
   });
 });
 
-describe('TargetTracker.consume（一次性消费 / Review Focus 2）', () => {
+describe('TargetTracker.consume（一次优先目标，持续回退）', () => {
   it('优先返回 pending，其次回退 lastForeign', async () => {
     const t = new TargetTracker({ foreground: { foreground: async () => 0x3003 } });
     await t.notePanelShown(SELF);
     t.noteForeground(0x1001, SELF);
     expect(t.consume()).toBe(0x1001);
+    expect(t.consume()).toBe(0x3003);
+    expect(t.lastForeign()).toBe(0x3003);
   });
 
-  it('消费一次就把两个槽位一起清空（陈旧句柄绝不复用）', async () => {
-    const t = new TargetTracker({ foreground: { foreground: async () => 0x3003 } });
-    await t.notePanelShown(SELF);
-    t.noteForeground(0x1001, SELF);
-    expect(t.consume()).toBe(0x1001);
-    expect(t.consume()).toBeNull();
-    expect(t.lastForeign()).toBeNull();
-  });
-
-  it('pending 为空时回退到 lastForeign 并同样清空', async () => {
+  it('仅靠面板失焦拿到的目标也支持重复粘贴', async () => {
     const t = new TargetTracker({ foreground: { foreground: async () => 0x3003 } });
     await t.notePanelShown(SELF);
     expect(t.consume()).toBe(0x3003);
-    expect(t.consume()).toBeNull();
+    expect(t.consume()).toBe(0x3003);
   });
 
   it('两个槽位都空 → null', () => {
@@ -115,13 +124,13 @@ describe('TargetTracker.notePanelShown（刷新 lastForeign）', () => {
     expect(t.lastForeign()).toBe(0x3003);
   });
 
-  it('lastForeign() 只读，不清空；consume() 才清', async () => {
+  it('lastForeign() 和 consume() 都保留最近的外部目标', async () => {
     const t = new TargetTracker({ foreground: { foreground: async () => 0x3003 } });
     await t.notePanelShown(SELF);
     expect(t.lastForeign()).toBe(0x3003);
     expect(t.lastForeign()).toBe(0x3003);
     expect(t.consume()).toBe(0x3003);
-    expect(t.lastForeign()).toBeNull();
+    expect(t.lastForeign()).toBe(0x3003);
   });
 
   it('没有 foreground 来源（助手不可用）时是 no-op 且不抛', async () => {

@@ -7,6 +7,9 @@ export type MenuAction =
   | 'copy'
   | 'paste'
   | 'paste-plain'
+  | 'pin-to-screen'
+  | 'enqueue-stack'
+  | 'save-snippet'
   | 'view'
   | 'ocr'
   | 'qr'
@@ -35,18 +38,7 @@ export interface MenuSource {
 
 const DEFAULT_MARGIN = 8;
 
-/**
- * 固定顺序：
- * view → ocr → qr → copy → paste → paste-plain → optimize → assist → tags → folder → pin → remove。
- * view 放最前是因为它只在「有更多内容可看」时出现，属于第一意图；
- * ocr 紧跟 view：图片上的第一意图是看图，第二才是把图里的字抠出来；
- * qr 再紧跟 ocr —— 两者都是「把图里的信息抠出来」，用户在这两种意图之间切换时
- * 不该被「复制 / 粘贴」这类通用动作隔开。
- * assist 紧跟 optimize：两者都是「对文本做加工」（optimize 只管提示词，assist 是
- * 翻译 / 总结 / 改写这类通用加工），意图相邻，中间不该被归类动作隔开。
- * tags / folder 排在 optimize / assist 之后、pin 之前：它们与 optimize 同属「对这条记录
- * 做点什么」的加工类动作，而 pin / remove 是改变记录去留的收尾项 —— 破坏性的 remove 永远压末尾。
- */
+/** 查看与识别优先，复制和各类投递相邻，删除始终放最后。 */
 export function menuItemsFor(item: MenuSource): MenuItem[] {
   const isImage = item.kind === 'image';
   const items: MenuItem[] = [];
@@ -66,6 +58,10 @@ export function menuItemsFor(item: MenuSource): MenuItem[] {
 
   // 只给文本类记录：图片没有"纯文本"可贴，文件列表贴成纯文本会退化成路径串。
   if (!isImage) items.push({ action: 'paste-plain', label: '粘贴为纯文本' });
+
+  items.push({ action: 'enqueue-stack', label: '加入顺序粘贴队列', hint: 'Ctrl+Shift+S' });
+  items.push({ action: 'pin-to-screen', label: '贴图置顶', hint: 'Ctrl+T' });
+  if (!isImage && item.kind !== 'files') items.push({ action: 'save-snippet', label: '存入片段库' });
 
   if (!isImage) items.push({ action: 'optimize', label: '优化提示词' });
 

@@ -10,7 +10,7 @@
  *   ① 从 db 取该项（图片读原图字节 / 文件记录取路径列表）
  *   ② **先**把内容写进剪贴板（写之前由 writer 内部调 `watcher.suppressNext()` 抑制自己的这一跳）
  *   ③ `db.touch(id)`：刷新 created_at 与 seq，让刚用过的记录稳定排在最前
- *   ④ `tracker.consume()` 取本次目标（一次性消费，取出即清空）
+ *   ④ `tracker.consume()` 取本次目标，连续粘贴时沿用最近外部窗口
  *   ⑤ 目标为 null（或自动粘贴开关关闭）→ 返回 `{ok:false, reason:'no-target'}`，
  *      **不调助手**；内容已经在剪贴板里，界面提示「已复制，按 Ctrl+V 粘贴」
  *   ⑥ 调 `helper.paste(hwnd)`，把助手给的结果原样返回
@@ -335,7 +335,7 @@ export class PasteService {
     // ③ 刷新时间与 seq —— 「刚复制过的」稳定排第一（旧版 Store.Touch）
     for (const id of touchedIds) this.db.touch(id);
 
-    // ④ 取目标：一次性消费，取出即清空（陈旧 HWND 绝不复用）
+    // ④ 取优先目标或最近的外部窗口，每次均交给助手重新验证。
     const hwnd = this.tracker.consume();
 
     // ⑤ 不注入的两种情形：自动粘贴开关关闭 / 没有可粘贴的目标。

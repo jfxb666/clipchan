@@ -1,16 +1,17 @@
 /**
  * preload 契约测试。
  *
- * ★ preload 本身 import electron，在 Node 里跑不了；所以这里测的是**契约本身**：
+ * ★ 用源码检查通道常量，模拟 Electron 验证新增桥接方法的实际行为。
  *   channels.ts 的通道表必须与 core 的 ClipchanApi 方法一一对应。少一个通道 =
  *   界面点了没反应；多一个 = 暴露了不该暴露的东西。
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import type { ClipchanApi } from '@clipchan/core';
+import { describe, expect, it, vi } from 'vitest';
 import { ALL_INVOKE_CHANNELS, CH, EV } from './channels';
 
-/** preload 的源码：它 import electron，Node 里跑不了，所以契约只能靠读源码来断言。 */
+/** 源码断言能发现绕过常量表的通道字面量。 */
 const PRELOAD_SRC = readFileSync(join(__dirname, 'preload.ts'), 'utf8');
 
 /** core 的 ClipchanApi 上所有"会发请求"的方法名（按 spec §8.1 / types.ts）。 */
@@ -87,7 +88,8 @@ const EXPECTED = {
   capture: ['begin', 'target', 'finish', 'cancel'],
   ocr: ['status', 'download', 'recognize'],
   // v0.6.0：片段库
-  snippets: ['list', 'save', 'remove', 'use'],
+  snippets: ['list', 'save', 'remove', 'use', 'paste'],
+  pin: ['open', 'closeAll', 'count'],
 } as const;
 
 describe('channels 契约', () => {
@@ -127,6 +129,68 @@ describe('channels 契约', () => {
 
   it('capabilities 走同步通道（types.ts 里它是普通对象，不是 Promise）', () => {
     expect(CH.app.capabilities).toBe('app:capabilities');
+  });
+});
+
+describe('v2 片段直贴、屏幕置顶与面板显示', () => {
+  const requests = [
+    [CH.snippets.paste, 'snippets:paste', 'CH.snippets.paste, id'],
+    [CH.pin.open, 'pin:open', 'CH.pin.open, payload'],
+    [CH.pin.closeAll, 'pin:closeAll', 'CH.pin.closeAll'],
+    [CH.pin.count, 'pin:count', 'CH.pin.count'],
+  ] as const;
+
+  it.each(requests)('%s 走对应的常量与参数，且只在请求表中注册', (channel, expected, args) => {
+    expect(channel).toBe(expected);
+    expect(ALL_INVOKE_CHANNELS).toContain(expected);
+    expect(Object.values(EV)).not.toContain(expected);
+    expect(PRELOAD_SRC).toContain('ipcRenderer.invoke(' + args + ')');
+    expect(PRELOAD_SRC).not.toContain(expected);
+  });
+
+  it('面板每次显示都能单独订阅，不复用模式切换或请求通道', () => {
+    expect(EV.panelShown).toBe('app:shown');
+    expect(Object.values(EV).filter((ev) => ev === EV.panelShown)).toHaveLength(1);
+    expect(ALL_INVOKE_CHANNELS).not.toContain(EV.panelShown);
+    expect(PRELOAD_SRC).toMatch(/onShown:[^\n]*on\(EV\.panelShown, cb\)/);
+    expect(PRELOAD_SRC).not.toContain(EV.panelShown);
+  });
+
+  it('桥接 API 透传请求和结果，显示事件只给业务参数并可退订', async () => {
+    const exposeInMainWorld = vi.fn<(name: string, api: ClipchanApi) => void>();
+    const invoke = vi.fn();
+    const on = vi.fn();
+    const removeListener = vi.fn();
+    vi.doMock('electron', () => ({
+      contextBridge: { exposeInMainWorld },
+      ipcRenderer: { sendSync: vi.fn(), invoke, on, removeListener },
+    }));
+    try {
+      await import('./preload');
+      const [, api] = exposeInMainWorld.mock.calls[0]!;
+      const payload = { text: '参考资料', title: '剪贴板' };
+      const opened = { ok: true, pinId: 'reference', count: 1 };
+      invoke.mockResolvedValueOnce({ ok: false, reason: 'missing' }).mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(1).mockResolvedValueOnce({ closed: 1 });
+      expect(await api.snippets.paste('entry')).toEqual({ ok: false, reason: 'missing' });
+      expect(await api.pin.open(payload)).toEqual(opened);
+      expect(await api.pin.count()).toBe(1);
+      expect(await api.pin.closeAll()).toEqual({ closed: 1 });
+      expect(invoke.mock.calls).toEqual([
+        [CH.snippets.paste, 'entry'], [CH.pin.open, payload], [CH.pin.count], [CH.pin.closeAll],
+      ]);
+      const cb = vi.fn();
+      const unsubscribe = api.app.onShown(cb);
+      const [channel, listener] = on.mock.calls[0]!;
+      expect(channel).toBe(EV.panelShown);
+      listener({}, { mode: 'main' });
+      listener({}, { mode: 'widget' });
+      expect(cb.mock.calls).toEqual([[{ mode: 'main' }], [{ mode: 'widget' }]]);
+      unsubscribe();
+      expect(removeListener).toHaveBeenCalledWith(EV.panelShown, listener);
+    } finally {
+      vi.doUnmock('electron');
+    }
   });
 });
 

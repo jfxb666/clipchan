@@ -10,6 +10,10 @@
 import { BrowserWindow, app, screen } from 'electron';
 import * as path from 'node:path';
 import {
+  MAIN_HEIGHT,
+  MAIN_MAX,
+  MAIN_MIN,
+  MAIN_WIDTH,
   WINDOW_RADIUS,
   displayForPoint,
   positionFor,
@@ -21,9 +25,8 @@ import { EV } from './channels';
 
 export type WinMode = 'main' | 'widget';
 
-export const MAIN_SIZE = { width: 900, height: 620 } as const;
-export const MAIN_MIN = { width: 720, height: 480 } as const;
-export const MAIN_MAX = { width: 1200, height: 900 } as const;
+export const MAIN_SIZE = { width: MAIN_WIDTH, height: MAIN_HEIGHT } as const;
+export { MAIN_MIN, MAIN_MAX };
 export const WIDGET_SIZE = { width: 280, height: 420 } as const;
 // ★ 高度下限 240：小组件会按内容自适应变矮（用户报「一大片空白」），300 太高会留白。
 export const WIDGET_MIN = { width: 240, height: 240 } as const;
@@ -146,6 +149,13 @@ export function clampWidgetHeight(px: number): number {
 
 /** 上一次主窗口的位置（spec §6.6：记忆上次位置，越界自动回落）。 */
 let lastMainRect: Rect | null = null;
+// 切换形态时会同步触发尺寸事件。过渡期间移除模式，避免把小组件的尺寸记作主窗口。
+const windowModes = new WeakMap<BrowserWindow, WinMode>();
+
+function rememberMainRect(win: BrowserWindow): void {
+  if (win.isDestroyed() || windowModes.get(win) !== 'main' || !win.isVisible()) return;
+  lastMainRect = win.getBounds();
+}
 
 /**
  * 小组件上一次按内容算出来的高度。
@@ -225,8 +235,14 @@ export function createMainWindow(opts: CreateWindowOpts): BrowserWindow {
     }, 50);
   };
   win.on('resize', scheduleShape);
+  windowModes.set(win, opts.mode);
+  win.on('moved', () => rememberMainRect(win));
+  win.on('resized', () => rememberMainRect(win));
   // 显示/隐藏也会让 Windows 重新评估窗口区域，顺手补一次。
-  win.on('show', () => applyWindowShape(win));
+  win.on('show', () => {
+    applyWindowShape(win);
+    rememberMainRect(win);
+  });
   win.on('closed', () => {
     if (shapeTimer) clearTimeout(shapeTimer);
     shapeTimer = null;
@@ -259,15 +275,8 @@ export function loadRenderer(
  */
 export function applyMode(win: BrowserWindow, mode: WinMode, widgetSize?: number): void {
   if (win.isDestroyed()) return;
-  // 切走之前先记住主窗口的位置（spec §6.6「记忆上次位置」）；
-  // 小组件的位置不值得记（永远贴右下角）。
-  if (mode === 'widget') {
-    const [w, h] = win.getSize();
-    if (w === MAIN_SIZE.width && h === MAIN_SIZE.height) {
-      const b = win.getBounds();
-      lastMainRect = { x: b.x, y: b.y, width: b.width, height: b.height };
-    }
-  }
+  rememberMainRect(win);
+  windowModes.delete(win);
   if (mode === 'widget') {
     win.setResizable(false);
     win.setAlwaysOnTop(true);
@@ -284,12 +293,13 @@ export function applyMode(win: BrowserWindow, mode: WinMode, widgetSize?: number
     win.setResizable(true);
     win.setAlwaysOnTop(false);
     win.setSkipTaskbar(false);
-    win.setMinimumSize(MAIN_MIN.width, MAIN_MIN.height);
     win.setMaximumSize(MAIN_MAX.width, MAIN_MAX.height);
-    win.setSize(MAIN_SIZE.width, MAIN_SIZE.height);
+    win.setMinimumSize(MAIN_MIN.width, MAIN_MIN.height);
+    // positionFor 统一夹取记忆尺寸或默认 900×620，setBounds 一次完成移动与缩放。
     placeWindow(win, 'main', undefined, lastMainRect);
-    applyWindowShape(win);
   }
+  windowModes.set(win, mode);
+  rememberMainRect(win);
   win.webContents.send(EV.modeChanged, mode);
 }
 
@@ -322,6 +332,7 @@ export function resizeBy(
   //   同一窗口用 setBounds 两个方向都精确生效（2026-10-17 真机实测）。
   win.setBounds({ x: bounds.x, y: bounds.y, width: nextW, height: nextH });
   if (mode === 'widget') lastWidgetHeight = nextH;
+  else rememberMainRect(win);
   if (shape) applyWindowShape(win);
 }
 

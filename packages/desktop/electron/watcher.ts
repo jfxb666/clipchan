@@ -140,6 +140,23 @@ function lower(formats: string[] | null | undefined): string[] {
   return out;
 }
 
+const EXCLUDE_MONITOR = 'ExcludeClipboardContentFromMonitorProcessing';
+const ALLOW_HISTORY = 'CanIncludeInClipboardHistory';
+
+/** Windows 自定义格式可能不在 Electron 的 MIME 列表里，额外按原名探测。 */
+export function hasPrivacyExclusionFormat(clip: ClipboardLike, formats: string[]): boolean {
+  const names = lower(formats);
+  if (names.includes(EXCLUDE_MONITOR.toLowerCase()) || clip.has(EXCLUDE_MONITOR)) return true;
+  if (!names.includes(ALLOW_HISTORY.toLowerCase()) && !clip.has(ALLOW_HISTORY)) return false;
+  try {
+    const flag = clip.readBuffer?.(ALLOW_HISTORY);
+    return Buffer.isBuffer(flag) && flag.length >= 4 && flag.readUInt32LE(0) === 0;
+  } catch {
+    // 剪贴板忙时无法确认已声明的隐私标记，跳过本跳，下一跳重新判断。
+    return true;
+  }
+}
+
 /** 有没有 image/* 格式。 */
 export function hasImageFormat(formats: string[]): boolean {
   return lower(formats).some((f) => f.startsWith('image/'));
@@ -451,6 +468,11 @@ export class ClipboardWatcher {
 
     try {
       const fmts = this.readFormats();
+      if (hasPrivacyExclusionFormat(this.clip, fmts)) {
+        this.recorder.lastSeen.reset();
+        this.failures = 0;
+        return;
+      }
 
       // ★ 文件分支必须排在图片与文本**之前**：命中文件就整跳结束，
       //   否则那一串路径会被 handleText 当成一条纯文本再记一遍。
@@ -540,11 +562,19 @@ export class ClipboardWatcher {
       .catch(() => null)
       .then((helperPaths) => {
         this.filesPending = false;
+        // 助手往返期间可能切入幽灵模式，或剪贴板已换成受保护内容。
+        if (this.isGhostActive()) return;
+        const current = this.readFormats();
+        if (hasPrivacyExclusionFormat(this.clip, current)) {
+          this.recorder.lastSeen.reset();
+          return;
+        }
         // ★ 空数组按"没答上来"处理：助手在 OpenClipboard 失败时也回 []，
         //   而 has('FileNameW') 明明为真——那正是需要退到 Electron 通道的场合。
         const answered = Array.isArray(helperPaths) && helperPaths.length > 0 ? helperPaths : null;
-        this.processFiles(fmts, suppressed, answered);
-      });
+        this.processFiles(current, suppressed, answered);
+      })
+      .catch(() => this.trace('文件剪贴板读取失败，已跳过'));
   }
 
   /** handleFiles 的实际工作；helperPaths 为 null 表示助手没答上来（走 Electron 退路）。 */

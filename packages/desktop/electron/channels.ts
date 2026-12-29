@@ -118,6 +118,12 @@ export const CH = {
     save: 'snippets:save',
     remove: 'snippets:remove',
     use: 'snippets:use',
+    paste: 'snippets:paste',
+  },
+  pin: {
+    open: 'pin:open',
+    closeAll: 'pin:closeAll',
+    count: 'pin:count',
   },
   // v1.0.0 ⑥ 整理文件夹：与 snippets 同一范式 —— 写操作回**变更后的整张平表**，
   // 界面直接替换即可重建树，不必再拉一次（少一次往返就少一帧闪烁）。
@@ -137,6 +143,7 @@ export const EV = {
   settingsChanged: 'settings:changed',
   ghostChanged: 'ghost:changed',
   modeChanged: 'app:mode',
+  panelShown: 'app:shown',
   navigate: 'app:navigate',
   toast: 'app:toast',
   /** 连续复制提示（主进程 -> 界面）。 */
@@ -164,5 +171,6 @@ export const ALL_INVOKE_CHANNELS: string[] = [
   ...Object.values(CH.ocr),
   ...Object.values(CH.qr),
   ...Object.values(CH.snippets),
+  ...Object.values(CH.pin),
   ...Object.values(CH.folders),
 ];

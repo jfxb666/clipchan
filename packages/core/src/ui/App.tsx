@@ -1,7 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import {
   AppWindow,
+  AlertTriangle,
+  Command,
+  Layers,
+  PanelRight,
+  RotateCcw,
+  Rows3,
   CalendarClock,
   Columns2,
   FolderTree,
@@ -17,6 +23,8 @@ import type {
   AiProvider,
   AiProviderInput,
   AssistRequest,
+  ClipItemDTO,
+  KindFilter,
   CustomAction,
   CustomActionInput,
   OcrProgress,
@@ -30,14 +38,21 @@ import type {
   UpdateStatus,
 } from '../types';
 import { getPlatform } from '../platform/adapter';
-import { bindClipStore, useClipStore, type AppMode, type View } from '../state/store';
+import { detectSmartMeta } from '../logic/smartDetect';
+import { applyTransform, applicableTransforms } from '../logic/transforms';
+import { peekNextItem } from '../logic/pasteStack';
+import { InspectorPane, type InspectorTransformPreview } from './InspectorPane';
+import { ActionPalette, type PaletteAction } from './ActionPalette';
+import { PasteStackBar } from './PasteStackBar';
+import { validateSnippet } from './snippetView';
+import { applyStoredTheme, bindClipStore, errorText, useClipStore, type AppMode, type View } from '../state/store';
 import { ListPanel } from './ListPanel';
 import { ResizeHandles } from './ResizeHandles';
 import { SearchBar } from './SearchBar';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
 import { ToastStack } from './Toast';
-import { appToastTone, copyToast, mergeSeparatorLabel, pasteToast, type ToastTone } from './toastText';
+import { appToastTone, copyToast, mergeSeparatorLabel, type ToastTone } from './toastText';
 import { ContextMenu } from './ContextMenuView';
 import { menuItemsFor, type MenuAction } from './contextMenu';
 import { TextViewer } from './TextViewer';
@@ -74,12 +89,6 @@ const SnippetView = /*#__PURE__*/ lazy(() => import('./SnippetViewCard').then((m
 const WordCloudView = /*#__PURE__*/ lazy(() => import('./WordCloudView').then((m) => ({ default: m.WordCloudView })));
 const OrganizeView = /*#__PURE__*/ lazy(() => import('./OrganizeViewCard').then((m) => ({ default: m.OrganizeView })));
 
-/**
- * 应用外壳（spec §6.3）：主面板 900×620，自定义标题栏 + 64px 侧栏 + 搜索栏 + 卡片列表。
- *
- * 键盘（spec §7.7）：↑/↓ 移动、Enter 粘贴、Esc 隐藏面板、Ctrl+D 收藏、
- * Ctrl+M 拼接、Delete 删除、Ctrl+Delete 清空未收藏、Ctrl+F 聚焦搜索框。
- */
 /** 连续复制提示条的存活时间（spec §7.5：5 秒后淡出，选中保持不动）。 */
 const MERGE_HINT_TTL_MS = 5000;
 
@@ -115,9 +124,20 @@ export function App() {
   const q = useClipStore((s) => s.q);
   const items = useClipStore((s) => s.items);
   const selectedIds = useClipStore((s) => s.selectedIds);
+  const selectedId = useClipStore((s) => s.selectedId);
+  const queryPending = useClipStore((s) => s.queryPending);
+  const stack = useClipStore((s) => s.pasteStack);
+  const pastingId = useClipStore((s) => s.pastingId);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const widgetSearchRef = useRef<HTMLInputElement | null>(null);
+  const settings = useClipStore((s) => s.settings);
+  const { inspectorVisible, setInspectorVisible, narrow } = useInspectorVisibility(settings.inspectorOpen !== false);
+  const selected = items.find((item) => item.id === selectedId) ?? null;
+  const detail = useInspectorContent(view === 'list' && mode === 'main' && (inspectorVisible || paletteOpen) ? selected : null);
+  const queuePreview = useQueuePreview(stack.queue, items);
+  const nextQueueId = peekNextItem(stack);
   const loading = useClipStore((s) => s.loading);
   const total = useClipStore((s) => s.total);
-  const settings = useClipStore((s) => s.settings);
   const ghost = useClipStore((s) => s.ghost);
   const capabilities = useClipStore((s) => s.capabilities);
   const toasts = useClipStore((s) => s.toasts);
@@ -132,7 +152,6 @@ export function App() {
   const assistSource = useClipStore((s) => s.assistSource);
   const tagFilter = useClipStore((s) => s.tagFilter);
   const folderFilter = useClipStore((s) => s.folderFilter);
-  const folders = useClipStore((s) => s.folders);
 
   /**
    * 片段库全表。
@@ -201,6 +220,7 @@ export function App() {
    *   会拿到挂载那一刻的旧值，所以每次提交后把最新值刷进 ref。
    */
   const overlayOpen =
+    paletteOpen ||
     menu !== null ||
     organizeItemId !== null ||
     viewer !== null ||
@@ -216,6 +236,15 @@ export function App() {
   /** 小组件形态下收起侧栏，把宽度让给内容（spec §6.6 切形态改布局）。 */
   const widgetCompact = mode === 'widget';
 
+  useEffect(() => {
+    // 小组件只有前十条，不能保留主列表里不可见的焦点或多选。
+    if (!widgetCompact || queryPending || !items.length) return;
+    const visible = items.slice(0, WIDGET_PREVIEW_COUNT);
+    if (selectedIds.length !== 1 || !visible.some((entry) => entry.id === selectedId)) {
+      useClipStore.getState().select(visible.find((entry) => entry.id === selectedId)?.id ?? visible[0]!.id);
+    }
+  }, [widgetCompact, queryPending, items, selectedIds, selectedId]);
+
   // ★ 小组件按内容自适应高度（用户反馈「小组件有一大部分是空白」）：
   //   窗口高度跟着可见条数走，条数少就变矮，不再用固定 420 把列表撑出留白。
   useEffect(() => {
@@ -224,31 +253,48 @@ export function App() {
     void getPlatform().app.setWidgetHeight(widgetWindowHeight(rows));
   }, [widgetCompact, items.length]);
 
-  // 挂载：订阅主进程事件 + 首屏取数 + 幽灵倒计时。
+  const focusSearch = useCallback(() => {
+    const state = useClipStore.getState();
+    const field = state.mode === 'widget' ? widgetSearchRef.current : searchRef.current;
+    field?.focus();
+    field?.select();
+  }, []);
+
+  useEffect(() => {
+    if (view === 'list' || widgetCompact) focusSearch();
+    if (view !== 'list' || widgetCompact) setPaletteOpen(false);
+  }, [view, widgetCompact, focusSearch]);
+
+  // 同一形态重复唤起不会触发 onMode。直接聚焦当前输入框，形态切换由上面的 effect 补齐。
+  useEffect(() => getPlatform().app.onShown?.(({ mode: shownMode }) => {
+    const state = useClipStore.getState();
+    if (shownMode === 'widget' || state.view === 'list') {
+      setPaletteOpen(false);
+      focusSearch();
+    }
+  }), [focusSearch]);
+
   useEffect(() => {
     const unbind = bindClipStore();
     const store = useClipStore.getState();
+    let alive = true;
     void store.load();
-    void (async () => {
-      try {
-        const platform = getPlatform();
-        const [nextSettings, nextGhost] = await Promise.all([
-          platform.settings.get(),
-          platform.ghost.get(),
-        ]);
-        useClipStore.setState({ settings: nextSettings, ghost: nextGhost });
-        document.documentElement.setAttribute('data-theme', nextSettings.theme);
-      } catch {
-        // 非 Electron 环境（浏览器预览）用默认主题，不弹错。
-      }
-    })();
+    const platform = getPlatform();
+    void platform.settings.get().then((nextSettings) => {
+      if (!alive || useClipStore.getState().settings !== store.settings) return;
+      useClipStore.setState({ settings: nextSettings });
+      applyStoredTheme();
+    }).catch(() => { /* 浏览器预览保留缓存外观。 */ });
+    void platform.ghost.get().then((nextGhost) => {
+      if (alive && useClipStore.getState().ghost === store.ghost) useClipStore.setState({ ghost: nextGhost });
+    }).catch(() => {});
     const tick = setInterval(() => useClipStore.getState().tickGhost(), 1000);
     return () => {
+      alive = false;
       unbind();
       clearInterval(tick);
     };
   }, []);
-
 
   // AI 模型列表：读一次 + 订阅主进程的变更（新增/编辑/删除后刷新）。
   // 非 Electron 环境读不到就保持空列表，不打扰用户（照 store.ts 的订阅写法）。
@@ -362,92 +408,104 @@ export function App() {
     return off;
   }, [ocr]);
 
-  // 全局键盘（spec §7.7）。判定收在 ./keymap 的纯函数里，这里只把动作派发给 store：
-  // 仓库没有 jsdom（vitest 只跑 node），判定逻辑必须能脱离 DOM 单测。
+  const showPalette = useCallback(() => {
+    void useClipStore.getState().flushQuery();
+    setPaletteOpen(true);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented) return;
       const store = useClipStore.getState();
-      const target = event.target as HTMLElement | null;
-      const inSearch = target?.dataset?.['ccSearch'] !== undefined;
-      // ★ inEditable：焦点在任意可编辑元素里（input / textarea / contentEditable）。
-      //   数字速贴在这些地方让路——设置 / 片段 / 优化等页面的文本框里打的数字是内容
-      //   不是指令（v1.2 数字速贴回归）。搜索框是 HTMLInputElement 的特例且已被
-      //   inSearch 覆盖，inEditable 是它的一般化。事件时刻读 target，无需走 ref。
-      const inEditable =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target?.isContentEditable === true;
-      const action = resolveKey(
-        {
-          key: event.key,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey,
-        },
-        { inSearch, inEditable, selectedIds: store.selectedIds, ...escapeCtx.current },
-      );
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const inSearch = target?.dataset['ccSearch'] !== undefined;
+      const inEditable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+        || target instanceof HTMLSelectElement || target?.isContentEditable === true;
+      // 按钮由浏览器或所属组件激活，不能同时贴出列表内容。
+      if (target?.closest('button, a') && (event.key === 'Enter' || event.key === ' ')) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && window.getSelection()?.toString()) return;
+      const action = resolveKey(event, { inSearch, inEditable, selectedIds: store.selectedIds, ...escapeCtx.current });
       if (action.type === 'none') return;
+      if (action.type === 'focus-search') {
+        if (escapeCtx.current.overlayOpen) return;
+        const field = document.querySelector<HTMLInputElement>('[data-settings-search]');
+        if (store.view === 'settings' && field && store.mode !== 'widget') {
+          field.focus();
+          field.select();
+        } else {
+          if (store.view !== 'list' && store.mode === 'main') store.setView('list');
+          focusSearch();
+        }
+        event.preventDefault();
+        return;
+      }
+      if (action.type === 'hide' || action.type === 'close-organize') {
+        event.preventDefault();
+        if (action.type === 'hide') void hidePanel();
+        else store.closeOrganize();
+        return;
+      }
+      if (store.view !== 'list' && store.mode !== 'widget') return;
       if (shouldPreventDefault(action)) event.preventDefault();
-
+      if (event.repeat && action.type !== 'move') return;
       switch (action.type) {
-        case 'hide':
-          void hidePanel();
+        case 'toggle-palette':
+          if (store.mode === 'main') showPalette();
           return;
-        case 'close-organize':
-          useClipStore.getState().closeOrganize();
-          return;
-        case 'focus-search':
-          searchRef.current?.focus();
-          searchRef.current?.select();
-          return;
-        case 'merge':
-          void store.mergeSelected();
-          return;
-        case 'pin':
-          void store.togglePin(action.id);
-          return;
-        case 'clear-unpinned':
-          // 键盘路径也要二次确认（设置页是「再点一次」，这里改成 3 秒内再按一次）。
-          store.pressClearUnpinned();
-          return;
-        case 'remove-selected':
-          void store.removeSelected();
+        case 'toggle-inspector':
+          if (store.mode === 'main') setInspectorVisible(!inspectorVisible);
           return;
         case 'move':
-          // 搜索框里按 ↑ / ↓：先跳出到列表再移动（spec §7.7：↓ 跳列表、↑ 回搜索框）。
-          if (action.fromSearch) searchRef.current?.blur();
-          store.moveSelection(action.delta);
-          return;
-        case 'copy':
-          void copySelected();
+          if (action.fromSearch) target?.blur();
+          void store.moveSelection(action.delta, store.mode === 'widget' ? WIDGET_PREVIEW_COUNT : undefined);
           return;
         case 'paste':
-          void store.pasteSelected();
+        case 'paste-plain':
+          void store.pasteSelected(action.type === 'paste-plain');
           return;
-        case 'paste-index': {
-          // ★ 数字键速贴（v1.2 A1）：贴主列表第 N 条，与双击同一个 paste 路径（选中+粘贴）。
-          //   ★ 这里必须用事件时刻的 store 快照取列表 —— 这个 effect 依赖是 []，
-          //     组件作用域的 items 会停在挂载那一刻（与 escapeCtx 走 ref 同一条教训）。
-          //   越界（列表不足 N 条）静默忽略，不响也不报。
-          const item = store.items[action.index - 1];
-          if (item) paste(item.id);
+        case 'paste-index':
+          void store.flushQuery().then(() => {
+            const item = useClipStore.getState().items[action.index - 1];
+            if (item) void store.pasteItem(item.id);
+          });
           return;
-        }
-        case 'paste-plain': {
-          // 键盘路径与右键菜单同一个动作：只贴当前选中项，失败静默（主进程会自己 toast）。
-          const id = store.selectedIds[0];
-          if (id) void pastePlain(id);
+        case 'clear-unpinned':
+          store.pressClearUnpinned();
           return;
-        }
         case 'undo':
           void store.undoRemove();
           return;
       }
+      // 其他作用于列表的命令也不能处理筛选前的选择。
+      void store.flushQuery().then(() => {
+        const latest = useClipStore.getState();
+        if (latest.queryPending || escapeCtx.current.overlayOpen) return;
+        switch (action.type) {
+          case 'pin-to-screen':
+            if (latest.selectedId) void pinToScreen(latest.selectedId);
+            break;
+          case 'enqueue-stack':
+            latest.enqueueToStack(latest.selectedIds);
+            break;
+          case 'merge':
+            void latest.mergeSelected();
+            break;
+          case 'pin':
+            if (latest.selectedId) void latest.togglePin(latest.selectedId);
+            break;
+          case 'remove-selected':
+            void latest.removeSelected();
+            break;
+          case 'copy':
+            void copySelected();
+            break;
+        }
+      });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [focusSearch, inspectorVisible, setInspectorVisible, showPalette]);
 
   // 连续复制提示条 5 秒后自动消失；只清提示，不动选中集（spec §7.5）。
   useEffect(() => {
@@ -456,20 +514,8 @@ export function App() {
     return () => clearTimeout(timer);
   }, [mergeHint]);
 
-  const paste = useCallback(async (id: string) => {
-    const store = useClipStore.getState();
-    store.select(id);
-    try {
-      const result = await getPlatform().items.paste(id);
-      const { text, tone } = pasteToast(result);
-      store.toast(text, tone);
-      // P3 动效层 b 项：粘贴成功的行闪一次（双击 / 右键 / 数字键共用这条路径；
-      // Enter 路径的信号在 store.pasteSelected 里发）。失败不闪——没有可指的成功。
-      if (result.ok) store.flashItem(id);
-    } catch (err) {
-      store.toast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  }, []);
+  const paste = useCallback((id: string) => useClipStore.getState().pasteItem(id), []);
+  const onMenu = useCallback((id: string, x: number, y: number) => setMenu({ id, x, y }), []);
 
   const toggleMode = useCallback(() => {
     const next: AppMode = useClipStore.getState().mode === 'widget' ? 'main' : 'widget';
@@ -514,17 +560,7 @@ export function App() {
     }
   }, []);
 
-  /**
-   * 只贴纯文本（丢掉原记录的富文本）：右键菜单与 Ctrl+Shift+V 共用。
-   * 失败静默 —— 主进程已经处理了 toast，这里再弹一次会重复。
-   */
-  const pastePlain = useCallback(async (id: string) => {
-    try {
-      await getPlatform().items.pastePlain(id);
-    } catch {
-      // 浏览器预览 / 主进程未实现：忽略。
-    }
-  }, []);
+  const pastePlain = useCallback((id: string) => useClipStore.getState().pasteItem(id, true), []);
 
   /**
    * 拖出到外部应用：主进程接管 startDrag，失败静默（拖拽本身已经是"尽力而为"的交互）。
@@ -583,22 +619,7 @@ export function App() {
     }
   }, []);
 
-  /**
-   * 查看浮层「粘贴修改后内容」（v1.2 A2）：走通用 pasteText 通道贴编辑后的文本。
-   * ★ 历史条目不可变——编辑只是浮层里的暂存态，粘贴的是修改后内容，不回写历史条目。
-   *   toast 与卡片粘贴同一份 pasteToast 文案；成功才关浮层，失败留着让用户改完重试。
-   */
-  const pasteViewerText = useCallback(async (edited: string) => {
-    const store = useClipStore.getState();
-    try {
-      const result = await getPlatform().items.pasteText(edited);
-      const { text, tone } = pasteToast(result);
-      store.toast(text, tone);
-      if (result.ok) setViewer(null);
-    } catch (err) {
-      store.toast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  }, []);
+  const pasteViewerText = useCallback((text: string) => pasteText(text, () => setViewer(null)), []);
 
   /**
    * 识别当前这一条。
@@ -687,6 +708,17 @@ export function App() {
     (action: MenuAction, id: string) => {
       setMenu(null);
       switch (action) {
+        case 'pin-to-screen':
+          void pinToScreen(id);
+          return;
+        case 'enqueue-stack': {
+          const store = useClipStore.getState();
+          store.enqueueToStack(store.selectedIds.includes(id) ? store.selectedIds : [id]);
+          return;
+        }
+        case 'save-snippet':
+          void saveItemAsSnippet(id);
+          return;
         case 'copy':
           void copyItem(id);
           return;
@@ -732,7 +764,10 @@ export function App() {
   const runOptimize = useCallback((req: OptimizeRequest) => getPlatform().ai.optimize(req), []);
   // AI 助手的执行入口：与 runOptimize 同一范式，组件不碰 getPlatform。
   const runAssist = useCallback((req: AssistRequest) => getPlatform().ai.assist(req), []);
-  const copyAndPaste = useCallback((text: string) => getPlatform().ai.copyAndPaste(text), []);
+  const copyAndPaste = useCallback((text: string) => useClipStore.getState().runPaste({
+    handlesToast: true,
+    send: () => getPlatform().ai.copyAndPaste(text),
+  }), []);
   /** 「复制」只写剪贴板（不贴回），与「直接粘贴」是两条路径。 */
   const writeClipboard = useCallback((text: string) => getPlatform().clipboard.writeText(text), []);
   /**
@@ -863,24 +898,7 @@ export function App() {
     setOcrLoading(false);
   }, []);
 
-  /**
-   * OCR 结果「直接粘贴」（v1.2 D2）：识别文字走通用 pasteText 通道贴回原窗口。
-   * toast 与卡片粘贴同一份 pasteToast 文案；成功才关浮层，失败留着让用户改用复制兜底。
-   */
-  const pasteOcrText = useCallback(
-    async (text: string) => {
-      const store = useClipStore.getState();
-      try {
-        const result = await getPlatform().items.pasteText(text);
-        const { text: message, tone } = pasteToast(result);
-        store.toast(message, tone);
-        if (result.ok) closeOcr();
-      } catch (err) {
-        store.toast(err instanceof Error ? err.message : String(err), 'error');
-      }
-    },
-    [closeOcr],
-  );
+  const pasteOcrText = useCallback((text: string) => pasteText(text, closeOcr), [closeOcr]);
 
   /** OCR 结果「送 AI 助手」：带原文打开助手视图（assistSource 预选）并关掉 OCR 浮层，动作由用户在那边自选。 */
   const sendOcrToAssist = useCallback(
@@ -967,6 +985,7 @@ export function App() {
   const useSnippet = useCallback(async (id: string) => {
     try {
       setSnippets(await getPlatform().snippets.use(id));
+      useClipStore.getState().toast('已复制片段');
     } catch (err) {
       useClipStore.getState().toast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -979,16 +998,15 @@ export function App() {
    */
   const batchPaste = useCallback(async () => {
     const store = useClipStore.getState();
-    const ids = store.selectedIds;
-    if (ids.length === 0) return;
-    try {
-      const { text, tone } = pasteToast(await getPlatform().items.pasteMany(ids));
-      store.toast(text, tone);
-    } catch (err) {
-      store.toast(err instanceof Error ? err.message : String(err), 'error');
-    }
-    store.select(null);
-    await store.load();
+    if (store.queryPending || !store.selectedIds.length) return;
+    const ids = [...store.selectedIds];
+    await store.runPaste({
+      send: () => getPlatform().items.pasteMany(ids),
+      onSuccess: () => {
+        store.select(null);
+        void store.load();
+      },
+    });
   }, []);
 
   const batchPin = useCallback(async (pinned: boolean) => {
@@ -1078,13 +1096,30 @@ export function App() {
   const selectedItems = items.filter((it) => selectedIds.includes(it.id));
   const batchAllPinned = selectedItems.length > 0 && selectedItems.every((it) => it.pinned);
 
+  const previewTransform = (id: string) => {
+    if (!detail.previewTransform(id)) return;
+    if (!inspectorVisible) setInspectorVisible(true);
+  };
+  const commands = paletteOpen && !queryPending ? buildCommands({
+    item: selected, transforms: detail.transforms, previewTransform,
+    pick: (action) => { if (selected) pickMenu(action, selected.id); },
+    copySelected, queuePreview,
+  }) : [];
+
   const glassClass = capabilities.frostedGlass ? 'cc-shell--glass' : 'cc-shell--glass-fallback';
 
   return (
     <div className={cn('cc-shell relative rounded-card', glassClass)}>
       <TitleBar
         view={view}
+        favorite={kind === 'favorite'}
         mode={mode}
+        onOpenWordCloud={openWordCloud}
+        onSwitchAi={(next) => {
+          const store = useClipStore.getState();
+          if (next === 'assist') store.openAssist(optimizeSource);
+          else store.openOptimize(assistSource);
+        }}
         ghostActive={ghost.active}
         ghostRemainingMs={ghost.remainingMs}
         onBack={() => useClipStore.getState().setView('list')}
@@ -1092,8 +1127,10 @@ export function App() {
         onClose={onHide}
       />
 
+      {(widgetCompact || view !== 'list') && <PasteBanner />}
       {widgetCompact ? (
         <WidgetView
+          searchRef={widgetSearchRef}
           items={items}
           q={q}
           selectedIds={selectedIds}
@@ -1115,6 +1152,8 @@ export function App() {
           <Sidebar
             kind={kind}
             view={view}
+            settings={settings}
+            onUpdate={updateSettings}
             onSelectKind={(next) => {
               useClipStore.getState().setView('list');
               useClipStore.getState().setKind(next);
@@ -1138,96 +1177,31 @@ export function App() {
           <Suspense fallback={<ViewSkeleton />}>
           {view === 'list' ? (
             <>
-              <div className="flex shrink-0 items-center gap-tight px-base py-snug">
-                <SearchBar
-                  ref={searchRef}
-                  value={q}
-                  onChange={(next) => useClipStore.getState().setQuery(next)}
-                  onArrowDown={() => {
-                    const first = useClipStore.getState().items[0];
-                    if (first) useClipStore.getState().select(first.id);
-                  }}
-                  className="flex-1"
-                />
-                {LAYOUT_BUTTONS.map(({ key, icon: Icon, label }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    title={'布局：' + label}
-                    onClick={() => void useClipStore.getState().updateSettings({ listLayout: key })}
-                    className={cn(
-                      'cc-no-drag flex shrink-0 items-center rounded-button border px-[6px] py-[7px] transition-colors',
-                      settings.listLayout === key
-                        ? 'border-primary bg-primary-soft text-primary'
-                        : 'border-line text-ink-2 hover:bg-surface-2',
-                    )}
-                  >
-                    <Icon size={12} aria-hidden />
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  title="今日词云"
-                  onClick={openWordCloud}
-                  className="cc-no-drag flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[7px] text-[11px] text-ink-2 hover:bg-surface-2"
-                >
-                  <Sparkles size={12} aria-hidden />
-                  词云
-                </button>
-                <button
-                  type="button"
-                  title="切换小组件形态"
-                  onClick={toggleMode}
-                  className="cc-no-drag flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[7px] text-[11px] text-ink-2 hover:bg-surface-2"
-                >
-                  {mode === 'widget' ? <List size={12} aria-hidden /> : <LayoutGrid size={12} aria-hidden />}
-                  小组件
-                </button>
-              </div>
-
-              {/*
-                筛选条（v1.0.0 ⑥⑧）：只把「当前生效的筛选」摆出来，条件本身由侧栏/整理视图设置。
-                ★ 无筛选时整条不渲染（不是渲染一个空 div）：列表顶部每一行都占高度，
-                  空节点会把列表整体往下推 8px 并挤掉一行卡片。
-              */}
-              {filterChips(tagFilter, folderFilter, folders).length > 0 ? (
-                <div className="cc-no-drag mx-base mb-snug flex shrink-0 flex-wrap items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
-                  {filterChips(tagFilter, folderFilter, folders).map((chip) => (
-                    <button
-                      key={chip.kind + ':' + chip.value}
-                      type="button"
-                      title="移除这条筛选"
-                      onClick={() => {
-                        if (chip.kind === 'tag') {
-                          useClipStore.getState().setTagFilter(tagFilter.filter((t) => t !== chip.value));
-                        } else {
-                          // 文件夹筛选是三态的，两种 chip（某个文件夹 / 未归类）移除后都回到「不限」。
-                          useClipStore.getState().setFolderFilter(undefined);
-                        }
-                      }}
-                      className="flex shrink-0 items-center gap-[3px] rounded-button border border-line bg-surface px-snug py-[1px] hover:text-ink"
-                    >
-                      {chip.kind === 'tag' ? <Tags size={11} aria-hidden /> : <FolderTree size={11} aria-hidden />}
-                      <span>{chip.label}</span>
-                      <X size={11} aria-hidden />
-                    </button>
-                  ))}
-                  <div className="flex-1" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useClipStore.getState().setTagFilter([]);
-                      useClipStore.getState().setFolderFilter(undefined);
-                    }}
-                    className="shrink-0 rounded-button px-[6px] py-[1px] hover:bg-surface hover:text-ink"
-                  >
-                    清空筛选
-                  </button>
+              <HistoryToolbar
+                searchRef={searchRef}
+                onPalette={showPalette}
+                onWidget={toggleMode}
+                inspectorVisible={inspectorVisible}
+                onToggleInspector={() => setInspectorVisible(!inspectorVisible)}
+              />
+              {stack.active && (
+                <div className="shrink-0 px-snug pt-tight">
+                  <PasteStackBar
+                    count={stack.queue.length}
+                    order={stack.order}
+                    nextPreview={nextQueueId ? queuePreview.get(nextQueueId) : undefined}
+                    busy={pastingId !== null}
+                    onOrderChange={() => useClipStore.getState().togglePasteStackOrder()}
+                    onPasteNext={() => void useClipStore.getState().pasteNextFromStack()}
+                    onSkip={() => useClipStore.getState().skipNextFromStack()}
+                    onClear={() => useClipStore.getState().clearStack()}
+                  />
                 </div>
-              ) : null}
+              )}
+              {!widgetCompact && <PasteBanner />}
 
               {mergeHint ? (
-                <div className="cc-no-drag mx-base mb-snug flex shrink-0 items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
+                <div className="cc-no-drag mx-snug mt-tight flex shrink-0 flex-wrap items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
                   <Sparkles size={12} aria-hidden />
                   <span>连续复制了 {mergeHint.count} 条，按 Ctrl+M 拼接（{mergeSeparatorLabel(settings.mergeSeparator)}分隔）</span>
                   <div className="flex-1" />
@@ -1242,18 +1216,18 @@ export function App() {
               ) : null}
 
               {/*
-                批量操作栏（P2-8）：选中集非空时出现。
+                批量操作栏仅在多选时显示，默认首选不占用额外高度。
                 ★ 按钮集合由 batchBar 的纯函数决定（能单测），这里只负责派发。
               */}
-              {selectedIds.length > 0 ? (
-                <div className="cc-no-drag mx-base mb-snug flex shrink-0 items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
+              {!queryPending && selectedIds.length > 1 ? (
+                <div className="cc-no-drag mx-snug mt-tight flex shrink-0 flex-wrap items-center gap-tight rounded-button border border-line bg-surface-2 px-snug py-[6px] text-[11px] text-ink-2">
                   <span>{batchBarText(selectedIds.length)}</span>
                   <div className="flex-1" />
                   {batchActions(selectedIds.length, batchAllPinned).map((action) => (
                     <button
                       key={action.key}
                       type="button"
-                      disabled={action.key === 'remove' && !canBatchRemove(selectedIds.length)}
+                      disabled={pastingId !== null || (action.key === 'remove' && !canBatchRemove(selectedIds.length))}
                       onClick={() => {
                         if (action.key === 'paste') void batchPaste();
                         else if (action.key === 'pin') void batchPin(true);
@@ -1280,28 +1254,89 @@ export function App() {
                 </div>
               ) : null}
 
-              <ListPanel
-                items={items}
-                kind={kind}
-                q={q}
-                selectedIds={selectedIds}
-                loading={loading}
-                onSelect={(id, opts) => useClipStore.getState().select(id, opts)}
-                onPaste={(id) => void paste(id)}
-                onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
-                onOptimize={(id) => void openOptimize(id)}
-                onLoadMore={() => void useClipStore.getState().loadMore()}
-                onContextMenu={(id, x, y) => setMenu({ id, x, y })}
-                onDragStart={(id) => void startDrag(id)}
-                hasAnyItems={total > 0}
-                layout={settings.listLayout}
-              />
+              <div className="relative flex min-h-0 min-w-0 flex-1">
+                <ListPanel
+                  items={items}
+                  kind={kind}
+                  q={q}
+                  selectedIds={selectedIds}
+                  loading={loading}
+                  onSelect={useClipStore.getState().select}
+                  onPaste={paste}
+                  onTogglePin={useClipStore.getState().togglePin}
+                  onPinToScreen={pinToScreen}
+                  onOptimize={openOptimize}
+                  onLoadMore={useClipStore.getState().loadMore}
+                  onContextMenu={onMenu}
+                  onDragStart={startDrag}
+                  hasAnyItems={total > 0 || tagFilter.length > 0 || folderFilter !== undefined}
+                  layout={settings.listLayout}
+                  density={settings.uiDensity}
+                />
+                {inspectorVisible && !widgetCompact && (
+                  <div
+                    className={cn(
+                      'flex w-[320px] shrink-0 flex-col border-l border-line bg-surface p-tight',
+                      narrow && 'absolute bottom-0 right-0 top-0 z-40 max-w-full shadow-panel',
+                    )}
+                    onKeyDownCapture={(event) => {
+                      // 文件摘要模式没有内置贴图按钮，提前接管这一种模式下的贴图键。
+                      if (selected?.kind !== 'files' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                      if ((!event.ctrlKey && !event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 't') return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (!event.repeat && !queryPending) void pinToScreen(selected.id);
+                    }}
+                  >
+                    {selected?.kind === 'files' && (
+                      <button
+                        type="button"
+                        className="cc-control mb-tight shrink-0 bg-surface-2 text-[12px] text-ink"
+                        title="贴图置顶（Ctrl+T）"
+                        disabled={queryPending}
+                        onClick={() => void pinToScreen(selected.id)}
+                      >
+                        文件名列表贴图置顶 <kbd className="cc-keycap">Ctrl+T</kbd>
+                      </button>
+                    )}
+                    {selected?.truncated && <span className="text-[11px] text-warm-ink">此记录保存时已截断</span>}
+                    {detail.error && <span role="alert" className="text-[11px] text-danger-ink">{detail.error}</span>}
+                    <InspectorPane
+                      item={selected}
+                      loading={queryPending || detail.loading}
+                      fullText={detail.fullText}
+                      imageUrl={detail.fullImageUrl}
+                      smartMeta={detail.meta}
+                      quickTransforms={detail.transforms.map(({ id, label, group }) => ({ id, label, category: group }))}
+                      transformPreview={detail.preview}
+                      onApplyTransform={previewTransform}
+                      onClearTransformPreview={detail.clearPreview}
+                      onClose={() => setInspectorVisible(false)}
+                      onPaste={() => { if (selected) void paste(selected.id); }}
+                      onPastePlain={() => { if (selected) void pastePlain(selected.id); }}
+                      onCopy={copyText}
+                      onTogglePin={() => { if (selected) void useClipStore.getState().togglePin(selected.id); }}
+                      onPinToScreen={() => { if (selected) void pinToScreen(selected.id, detail.preview); }}
+                      onSaveAsSnippet={saveAsSnippet}
+                      onEnqueueStack={() => useClipStore.getState().enqueueToStack(selectedIds)}
+                      onOpenOcr={() => { if (selected) void openOcr(selected.id); }}
+                      onOpenQr={() => { if (selected) void openQr(selected.id); }}
+                      onOpenOptimize={() => useClipStore.getState().openOptimize(detail.fullText)}
+                      onOpenAssist={() => useClipStore.getState().openAssist(detail.fullText)}
+                      onPasteTransformed={pasteText}
+                      onPasteEdited={pasteText}
+                      onSaveTransformed={saveAssistAsItem}
+                    />
+                  </div>
+                )}
+              </div>
 
-              <div className="flex shrink-0 items-center gap-tight border-t border-line px-base py-[6px] text-[11px] text-ink-3">
+              <div className="flex shrink-0 items-center gap-tight border-t border-line bg-surface px-snug py-[4px] text-[11px] text-ink-2">
                 {/* 真实总数（不是已加载条数）：列表分页 200 条一页，用 items.length 会少报。 */}
-                <span>共 {total} 条</span>
+                <span>{queryPending ? '查询中…' : '共 ' + total + ' 条'}</span>
+                {stack.active && <span>累计入队 {stack.totalQueued} 条</span>}
                 <span>·</span>
-                <span>单击选中 · 双击粘贴 · 右键更多</span>
+                <span className="truncate">单击选中 · 双击粘贴 · 右键更多 · 空格预览</span>
                 <div className="flex-1" />
                 <button
                   type="button"
@@ -1421,6 +1456,13 @@ export function App() {
         </div>
       </div>
 
+      <ActionPalette
+        open={paletteOpen && view === 'list' && !widgetCompact}
+        actions={commands}
+        onClose={() => setPaletteOpen(false)}
+        onExecute={(id) => commands.find((command) => command.id === id)?.run()}
+      />
+
       <ResizeHandles
         mode={mode}
         onResizeBy={(dw, dh, shape) => void getPlatform().app.resizeBy(dw, dh, shape)}
@@ -1462,7 +1504,7 @@ export function App() {
         // 搜索命中高亮（v1.2 C2）：与列表卡片同源取词——同一个 store 的 q 原文
         // （ListPanel 的 term 也是它），语法查询不做二次加工，规则与卡片一字不差。
         term={q}
-        onCopy={(text) => void writeClipboard(text).then(() => toast('已复制到剪贴板', 'ok'))}
+        onCopy={copyText}
         onClose={() => setViewer(null)}
         onPasteText={(edited) => void pasteViewerText(edited)}
         onSaveAsSnippet={(text) => void createSnippet({ title: '', content: text })}
@@ -1480,7 +1522,7 @@ export function App() {
         onDownload={() => void downloadOcr()}
         onRecognize={recognizeCurrentOcr}
         onSaveAsItem={(text) => void saveOcrAsItem(text)}
-        onCopy={(text) => void writeClipboard(text).then(() => toast('已复制到剪贴板', 'ok'))}
+        onCopy={copyText}
         onPasteText={(text) => void pasteOcrText(text)}
         onSendToAssist={sendOcrToAssist}
         onClose={closeOcr}
@@ -1492,7 +1534,7 @@ export function App() {
         status={qrLoading ? 'loading' : qrStatusOf(qrResult, qrError)}
         result={qrResult ?? ''}
         error={qrError}
-        onCopy={(text) => void writeClipboard(text).then(() => toast('已复制到剪贴板', 'ok'))}
+        onCopy={copyText}
         onSaveAsItem={(text) => void saveQrAsItem(text)}
         onClose={closeQr}
       />
@@ -1517,3 +1559,336 @@ function ViewSkeleton(): JSX.Element {
 }
 
 export type { View };
+
+/** 窄窗口临时覆盖，不把窗口尺寸变化写入用户偏好。 */
+function useInspectorVisibility(preferred: boolean) {
+  const [media] = useState(() => typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 780px)') : undefined);
+  const [narrow, setNarrow] = useState(media?.matches ?? false);
+  const [overlay, setOverlay] = useState(false);
+  useEffect(() => {
+    if (!media) return;
+    const onChange = () => {
+      setNarrow(media.matches);
+      setOverlay(false);
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [media]);
+  const setInspectorVisible = useCallback((open: boolean) => {
+    if (narrow) setOverlay(open);
+    else void useClipStore.getState().updateSettings({ inspectorOpen: open });
+  }, [narrow]);
+  return { inspectorVisible: narrow ? overlay : preferred, setInspectorVisible, narrow };
+}
+
+interface InspectorContent {
+  id: string;
+  fullText: string;
+  fullImageUrl?: string;
+  error?: string;
+}
+
+function useInspectorContent(item: ClipItemDTO | null) {
+  const id = item?.id;
+  const kind = item?.kind;
+  const [content, setContent] = useState<InspectorContent | null>(null);
+  const [preview, setPreview] = useState<InspectorTransformPreview | null>(null);
+  useEffect(() => {
+    setContent(null);
+    setPreview(null);
+    if (!id || !kind || kind === 'files') return;
+    let active = true;
+    const api = getPlatform().items;
+    const image = kind === 'image';
+    void (image ? api.getFullImage(id) : api.getText(id)).then((value) => {
+      if (!active) return;
+      setContent(image ? { id, fullText: '', fullImageUrl: value } : { id, fullText: value });
+    }).catch(() => {
+      if (active) setContent({ id, fullText: '', error: image ? '原图加载失败，尝试显示缩略图' : '全文加载失败，请重新选择' });
+    });
+    return () => { active = false; };
+  }, [id, kind]);
+
+  // effect 在提交后才清理。渲染时也要按 id 过滤，杜绝新标题下闪出上一条正文。
+  const current = content?.id === id ? content : null;
+  const fullText = current?.fullText ?? '';
+  const meta = useMemo(() => kind && fullText ? detectSmartMeta(fullText, kind) : undefined, [kind, fullText]);
+  const transforms = useMemo(() => applicableTransforms(fullText, meta), [fullText, meta]);
+  return {
+    fullText,
+    fullImageUrl: current?.fullImageUrl,
+    error: current?.error,
+    loading: !!id && kind !== 'files' && !current,
+    meta,
+    transforms,
+    preview: current ? preview : null,
+    clearPreview: () => setPreview(null),
+    previewTransform: (transformId: string) => {
+      const action = transforms.find((entry) => entry.id === transformId);
+      if (!action || id !== useClipStore.getState().selectedId) return false;
+      setPreview({ id: action.id, ...applyTransform(action.id, fullText) });
+      return true;
+    },
+  };
+}
+
+/** 只保留仍在队列中的摘要，换筛选后仍可核对下一项。 */
+function useQueuePreview(ids: string[], items: ClipItemDTO[]) {
+  const cache = useRef(new Map<string, string>());
+  const summaries = useMemo(() => {
+    const result = new Map<string, string>();
+    if (!ids.length) return result;
+    const rows = new Map(items.map((item) => [item.id, item.preview]));
+    for (const id of ids) result.set(id, rows.get(id) ?? cache.current.get(id) ?? '暂无预览');
+    return result;
+  }, [ids, items]);
+  useEffect(() => { cache.current = summaries; }, [summaries]);
+  return summaries;
+}
+
+async function pinToScreen(id: string, preview?: InspectorTransformPreview | null): Promise<void> {
+  const store = useClipStore.getState();
+  const item = store.items.find((entry) => entry.id === id);
+  if (!item) {
+    store.toast('记录已不可用，请重新选择', 'warn');
+    return;
+  }
+  try {
+    // 仅检查器可携带有效的转换结果。文件记录只发送 id，由宿主安全展示文件名。
+    const payload = preview?.ok && preview.output.trim() !== ''
+      ? { itemId: id, text: preview.output, title: preview.label }
+      : { itemId: id };
+    const result = await getPlatform().pin.open(payload);
+    if (!result.ok) store.toast(result.reason || '贴图置顶失败，请重试', 'warn');
+    else store.toast('已贴图置顶');
+  } catch (err) {
+    store.toast('贴图置顶失败。' + errorText(err), 'error');
+  }
+}
+
+function pasteText(text: string, onSuccess?: () => void) {
+  return useClipStore.getState().runPaste({ send: () => getPlatform().items.pasteText(text), onSuccess });
+}
+
+async function copyText(text: string) {
+  const { toast } = useClipStore.getState();
+  try {
+    await getPlatform().clipboard.writeText(text);
+    toast('已复制到剪贴板');
+  } catch (err) {
+    toast('复制失败。' + errorText(err), 'error');
+  }
+}
+
+async function saveAsSnippet(content: string) {
+  const { toast } = useClipStore.getState();
+  const input = { title: '', content };
+  const problem = validateSnippet(input);
+  if (problem) {
+    toast(problem, 'warn');
+    return;
+  }
+  try {
+    await getPlatform().snippets.save(input);
+    toast('已存入片段库');
+  } catch (err) {
+    toast('片段保存失败。' + errorText(err), 'error');
+  }
+}
+
+async function saveItemAsSnippet(id: string) {
+  try {
+    await saveAsSnippet(await getPlatform().items.getText(id));
+  } catch {
+    useClipStore.getState().toast('读取全文失败，请重试', 'warn');
+  }
+}
+
+interface CommandEntry extends PaletteAction {
+  run: () => void;
+}
+
+function buildCommands({ item, transforms, previewTransform, pick, copySelected, queuePreview }: {
+  item: ClipItemDTO | null;
+  transforms: ReturnType<typeof applicableTransforms>;
+  previewTransform: (id: string) => void;
+  pick: (action: MenuAction) => void;
+  copySelected: () => void;
+  queuePreview: Map<string, string>;
+}): CommandEntry[] {
+  const store = useClipStore.getState();
+  const busy = store.pastingId !== null;
+  const image = item?.kind === 'image';
+  const hasText = !!item && !image && item.kind !== 'files';
+  const paste = '粘贴与队列';
+  const extract = '屏幕贴图与提取';
+  const organize = '整理与片段';
+  const ai = 'AI 智能处理';
+  const entries: CommandEntry[] = [
+    { id: 'paste', label: '贴回原窗口', category: paste, shortcut: 'Enter', disabled: !item || busy, run: () => pick('paste') },
+    { id: 'paste-plain', label: '纯文本粘贴', category: paste, shortcut: 'Ctrl+Shift+Enter', disabled: !hasText || busy, run: () => pick('paste-plain') },
+    { id: 'enqueue-stack', label: '加入顺序粘贴队列', category: paste, shortcut: 'Ctrl+Shift+S', disabled: !item || busy, run: () => pick('enqueue-stack') },
+    { id: 'copy', label: '复制到剪贴板', category: paste, shortcut: 'Ctrl+C', disabled: !item, run: copySelected },
+  ];
+  if (store.pasteStack.active) {
+    entries.push(
+      { id: 'next', label: '粘贴下一条', category: paste, disabled: busy, run: store.pasteNextFromStack },
+      { id: 'order', label: '切换队列顺序', category: paste, disabled: busy, run: store.togglePasteStackOrder },
+      ...store.pasteStack.queue.map((id, i) => ({
+        id: 'remove-queue-' + i, label: '从队列移除第 ' + (i + 1) + ' 项',
+        subtitle: queuePreview.get(id), category: paste, disabled: busy, run: () => store.removeFromStack(id),
+      })),
+    );
+  }
+  for (const action of transforms) {
+    entries.push({
+      id: action.id, label: action.label, category: '本地秒级转换', keywords: [action.group, action.id],
+      run: () => previewTransform(action.id),
+    });
+  }
+  entries.push(
+    { id: 'pin-to-screen', label: '贴图置顶', category: extract, shortcut: 'Ctrl+T', disabled: !item, run: () => pick('pin-to-screen') },
+    { id: 'ocr', label: 'OCR 识别文字', category: extract, disabled: !image, run: () => pick('ocr') },
+    { id: 'qr', label: '识别二维码', category: extract, keywords: 'QR', disabled: !image, run: () => pick('qr') },
+    { id: 'save-snippet', label: '存为片段', category: organize, disabled: !hasText, run: () => pick('save-snippet') },
+    { id: 'pin', label: item?.pinned ? '取消收藏' : '收藏', category: organize, shortcut: 'Ctrl+D', disabled: !item, run: () => pick('pin') },
+    { id: 'tags', label: '标签与文件夹', category: organize, disabled: !item, run: () => pick('tags') },
+    { id: 'clear-filters', label: '清空筛选', category: organize, keywords: '重置筛选', run: store.clearFilters },
+    { id: 'optimize', label: '提示词优化', category: ai, disabled: !hasText, run: () => pick('optimize') },
+    { id: 'assist', label: 'AI 助手', category: ai, disabled: !hasText, run: () => pick('assist') },
+  );
+  return entries;
+}
+
+function PasteBanner() {
+  const banner = useClipStore((state) => state.pasteBanner);
+  if (!banner) return null;
+  return (
+    <div role="alert" className="cc-no-drag mx-snug mt-tight flex shrink-0 flex-wrap items-center gap-tight rounded-button border border-danger bg-surface px-tight py-[4px] text-[12px]">
+      <AlertTriangle size={16} aria-hidden className="shrink-0 text-danger-ink" />
+      <span className="min-w-[96px] flex-1 break-words text-danger-ink">{banner.text}</span>
+      <button type="button" className="cc-control bg-primary text-on-primary" onClick={() => void useClipStore.getState().retryPaste()}>重试</button>
+      <button type="button" className="cc-control bg-surface-2 text-ink" onClick={() => useClipStore.getState().dismissPasteBanner()}>关闭</button>
+    </div>
+  );
+}
+
+const TYPE_FILTERS: readonly [KindFilter, string][] = [
+  ['all', '全部'], ['text-group', '文本'], ['code', '代码'], ['link', '链接'], ['image', '图片'], ['files', '文件'],
+];
+
+function HistoryToolbar({ searchRef, onPalette, onWidget, inspectorVisible, onToggleInspector }: {
+  searchRef: Ref<HTMLInputElement>;
+  onPalette: () => void;
+  onWidget: () => void;
+  inspectorVisible: boolean;
+  onToggleInspector: () => void;
+}) {
+  const settings = useClipStore((state) => state.settings);
+  const q = useClipStore((state) => state.q);
+  const errors = useClipStore((state) => state.searchErrors);
+  const kind = useClipStore((state) => state.kind);
+  const tags = useClipStore((state) => state.tagFilter);
+  const folder = useClipStore((state) => state.folderFilter);
+  const folders = useClipStore((state) => state.folders);
+  const stack = useClipStore((state) => state.pasteStack);
+  const canQueue = useClipStore((state) => !!state.selectedIds.length && state.pastingId === null && !state.queryPending);
+  const store = useClipStore.getState();
+  const compact = settings.uiDensity !== 'comfortable';
+  const tool = 'cc-control shrink-0 bg-surface-2 text-ink-2 hover:text-ink';
+  const chips = filterChips(tags, folder, folders);
+  return (
+    <div className="cc-no-drag flex shrink-0 flex-col gap-[6px] border-b border-line bg-surface px-snug py-tight text-[12px]">
+      <div className="flex min-w-0 items-start gap-tight max-[640px]:flex-wrap">
+        <SearchBar ref={searchRef} value={q} errors={errors} onChange={store.setQuery} className="flex-1 max-[640px]:basis-full" />
+        <div className="cc-scroll flex min-h-[34px] min-w-0 items-center gap-[4px] overflow-x-auto">
+          <button type="button" title="命令面板（Ctrl+K）" aria-label="动作" onClick={onPalette} className={tool}>
+            <Command size={14} aria-hidden />动作<kbd className="cc-keycap max-[780px]:hidden">Ctrl+K</kbd>
+          </button>
+          <button
+            type="button"
+            className={cn(tool, stack.active && 'bg-primary-soft text-ink')}
+            title="将选中项加入顺序粘贴队列（Ctrl+Shift+S）"
+            disabled={!canQueue}
+            onClick={() => store.enqueueToStack(useClipStore.getState().selectedIds)}
+          >
+            <Layers size={14} aria-hidden />队列{stack.active && ' ' + stack.queue.length}
+          </button>
+          <button
+            type="button"
+            title={compact ? '切换为舒适密度' : '切换为紧凑密度'}
+            aria-label="紧凑密度"
+            aria-pressed={compact}
+            className={tool}
+            onClick={() => void store.updateSettings({ uiDensity: compact ? 'comfortable' : 'compact' })}
+          >
+            <Rows3 size={14} aria-hidden />{compact ? '紧凑' : '舒适'}
+          </button>
+          <div role="group" aria-label="列表布局" className="flex shrink-0 items-center gap-[2px] rounded-button bg-surface-2">
+            {LAYOUT_BUTTONS.map(({ key, icon: Icon, label }) => (
+              <button
+                key={key}
+                type="button"
+                title={'布局 · ' + label}
+                aria-label={'布局 · ' + label}
+                aria-pressed={settings.listLayout === key}
+                onClick={() => void store.updateSettings({ listLayout: key })}
+                className={cn('cc-control px-[6px]', settings.listLayout === key ? 'bg-primary text-on-primary' : 'bg-transparent text-ink-2 hover:text-ink')}
+              >
+                <Icon size={14} aria-hidden />
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            title="预览栏（空格或 Ctrl+\）"
+            aria-label="预览栏"
+            aria-pressed={inspectorVisible}
+            className={cn(tool, inspectorVisible && 'bg-primary-soft text-ink')}
+            onClick={onToggleInspector}
+          >
+            <PanelRight size={14} aria-hidden /><span className="max-[780px]:hidden">预览栏</span>
+          </button>
+          <button type="button" title="切换到小组件" aria-label="小组件" className={tool} onClick={onWidget}>
+            <LayoutGrid size={14} aria-hidden /><span className="max-[780px]:hidden">小组件</span>
+          </button>
+        </div>
+      </div>
+      <div className="flex min-w-0 items-center gap-tight">
+        <div className="cc-scroll flex min-w-0 flex-1 items-center gap-tight overflow-x-auto">
+          <div role="group" aria-label="筛选类型" className="flex shrink-0 items-center gap-[2px] rounded-button bg-surface-2">
+            {TYPE_FILTERS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={kind === key}
+                className={cn('cc-control', kind === key ? 'bg-primary font-semibold text-on-primary' : 'bg-transparent text-ink-2 hover:text-ink')}
+                onClick={() => store.setKind(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {chips.map((chip) => (
+            <button
+              key={chip.kind + ':' + chip.value}
+              type="button"
+              title={'移除筛选 · ' + chip.label}
+              onClick={() => chip.kind === 'tag'
+                ? store.setTagFilter(tags.filter((tag) => tag !== chip.value))
+                : store.setFolderFilter(undefined)}
+              className="cc-control shrink-0 rounded-full bg-primary-soft text-[11px] text-ink"
+            >
+              {chip.kind === 'tag' ? <Tags size={12} aria-hidden /> : <FolderTree size={12} aria-hidden />}
+              <span className="max-w-[128px] truncate">{chip.label}</span>
+              <X size={11} aria-hidden />
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={() => void store.clearFilters()} className="cc-control shrink-0 bg-transparent text-ink-2 hover:bg-surface-2 hover:text-ink">
+          <RotateCcw size={13} aria-hidden />重置筛选
+        </button>
+      </div>
+    </div>
+  );
+}

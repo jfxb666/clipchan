@@ -2,11 +2,11 @@ import type { Kind, KindFilter } from '../types';
 
 /**
  * 类型徽章与空状态文案（spec §6.4）。
- * 徽章只有 6 类，侧栏仍是 6 个页面：路径 / 数字都归入"文本"页，
+ * 七类徽章中，路径 / 数字都归入"文本"页，
  * 所以它们同时带一个"归属页"（filterKind）。
  */
 
-/** 徽章上除了文字还要挂的小图标；没有则为 null。 */
+/** 旧版附加标记。保留既有数据约定，七类视觉图标统一由 TypeBadge 绘制。 */
 export type BadgeIcon = 'folder' | 'hash' | null;
 
 export interface Badge {
@@ -14,45 +14,45 @@ export interface Badge {
   label: string;
   /** Tailwind 类：底色取 badge-*-bg 令牌，前景取语义色令牌。 */
   className: string;
-  /** path → 文件夹图标；number → 井号图标；其余无。 */
+  /** path / files → 文件夹，number → 井号，其余为 null。 */
   icon: BadgeIcon;
 }
 
-/** spec §6.4 的六类徽章，逐字对应，不要改字面量。 */
+/** 保持原有缩写，文件与路径分别着色。 */
 const BADGES: Record<Kind, Badge> = {
   text: {
     label: 'T',
-    className: 'bg-badge-text text-warm',
+    className: 'bg-badge-text text-ink-2',
     icon: null,
   },
   link: {
     label: 'Link',
-    className: 'bg-badge-link text-primary',
+    className: 'bg-badge-link text-accent-ink',
     icon: null,
   },
   code: {
     label: '</>',
-    className: 'bg-badge-code text-accent font-mono',
+    className: 'bg-badge-code text-pink font-mono',
     icon: null,
   },
   path: {
     label: 'T',
-    className: 'bg-badge-path text-warm',
+    className: 'bg-badge-path text-warm-ink',
     icon: 'folder',
   },
   number: {
     label: 'T',
-    className: 'bg-badge-number text-warm',
+    className: 'bg-badge-number text-ink-2',
     icon: 'hash',
   },
   image: {
     label: 'Img',
-    className: 'bg-badge-image text-pink',
+    className: 'bg-badge-image text-ink',
     icon: null,
   },
   files: {
     label: 'File',
-    className: 'bg-badge-path text-warm',
+    className: 'bg-badge-files text-accent-ink',
     icon: 'folder',
   },
 };

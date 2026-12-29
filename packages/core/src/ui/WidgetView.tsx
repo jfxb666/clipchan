@@ -1,3 +1,4 @@
+import { useEffect, useRef, type Ref } from 'react';
 import { ChevronRight, ImageIcon, Star } from 'lucide-react';
 import type { ClipItemDTO } from '../types';
 import { SearchBar } from './SearchBar';
@@ -36,6 +37,7 @@ function WidgetRow({
 }) {
   return (
     <div
+      data-current={selected || undefined}
       onClick={() => onSelect(item.id)}
       onDoubleClick={() => onPaste(item.id)}
       title="单击选中 · 双击粘贴"
@@ -95,6 +97,7 @@ export function WidgetView({
   onPaste,
   onTogglePin,
   onSearch,
+  searchRef,
   onShowAll,
   className,
 }: {
@@ -105,15 +108,20 @@ export function WidgetView({
   onPaste: (id: string) => void;
   onTogglePin: (id: string) => void;
   onSearch: (value: string) => void;
+  searchRef?: Ref<HTMLInputElement>;
   onShowAll: () => void;
   className?: string;
 }) {
   const visible = visibleWidgetItems(items);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[data-current]')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIds]);
 
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
       <div className="shrink-0 px-snug pt-snug">
-        <SearchBar value={q} onChange={onSearch} placeholder="搜索…" />
+        <SearchBar ref={searchRef} value={q} onChange={onSearch} placeholder="搜索…" />
       </div>
 
       {/*
@@ -121,7 +129,7 @@ export function WidgetView({
           列表再撑满剩余空间就会重新出现「下面一大片空白」（用户反馈）。
           这里让它按内容高度自然生长，超出窗口时自己滚动。
       */}
-      <div className="cc-scroll min-h-0 overflow-y-auto px-snug py-tight">
+      <div ref={list} className="cc-scroll min-h-0 overflow-y-auto px-snug py-tight">
         {visible.length === 0 ? (
           <p className="px-tight py-base text-center text-[11px] text-ink-3">
             {q ? '没有匹配的记录' : '还没有记录'}

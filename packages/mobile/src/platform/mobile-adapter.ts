@@ -594,6 +594,10 @@ export function createMobileAdapter(): PlatformAdapter {
         return subscribe(modeSubs, cb);
       },
 
+      onShown(): Unsub {
+        return () => {};
+      },
+
       onNavigate(cb: (target: NavigateTarget) => void): Unsub {
         return subscribe(navSubs, cb);
       },
@@ -673,10 +677,20 @@ export function createMobileAdapter(): PlatformAdapter {
         return [...snippets];
       },
 
+      async paste(): Promise<never> {
+        throw new Error('手机端不支持将片段直接粘贴回原窗口，请复制后手动粘贴');
+      },
+
       onChanged(_cb: () => void): Unsub {
         // 手机端片段变更都在本进程内同步发生，界面自己刷新即可，没有跨进程推送。
         return () => {};
       },
+    },
+
+    pin: {
+      open: () => Promise.reject(new Error('手机端不支持屏幕置顶')),
+      closeAll: () => Promise.reject(new Error('手机端不支持屏幕置顶')),
+      count: () => Promise.reject(new Error('手机端不支持屏幕置顶')),
     },
 
     folders: {

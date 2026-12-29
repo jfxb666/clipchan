@@ -6,10 +6,7 @@
  * 与查询无关的字符串常量，也不方便单测。
  */
 
-/**
- * 搜索框语法速查。每条一行、尽量短，因为它是 title 提示，鼠标悬停时一次性
- * 全部展示；长句会挤成一坨看不清。
- */
+/** 速查浮层按最后一个空格拆为示例与说明，示例本身可以含空格。 */
 export const SEARCH_SYNTAX_HINTS: string[] = [
   '"a b" 短语整体匹配',
   'AND / && 并且',
@@ -55,11 +52,7 @@ const FIELD_PREFIX = /\b(after|before|re):/i;
 /** ! 只在词首算取反：a!b 这类代码片段太常见，按词首判断可以避免误报。 */
 const LEADING_NOT = /(^|\s)!/;
 
-/**
- * 判断输入是否「看起来」用了高级语法，用来决定要不要露出语法速查入口。
- * 故意允许保守（宁可多显示一次）：它只控制一个提示按钮，误判的成本很低，
- * 而用户正卡在语法上时看不到入口的成本很高。
- */
+/** 高级查询使用主色提示语法入口，普通输入也能展开。 */
 export function looksLikeAdvancedQuery(input: string): boolean {
   const text = input.trim();
   if (text.length === 0) return false;

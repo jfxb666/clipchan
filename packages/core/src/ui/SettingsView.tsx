@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Download, FolderOpen, Ghost, Upload, X } from 'lucide-react';
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Download, FolderOpen, Ghost, Search, Upload, X } from 'lucide-react';
 import type {
   AiError,
   AiProvider,
@@ -72,7 +72,7 @@ export const MERGE_SEPARATOR_PRESETS: readonly string[] = ['\r\n', ', ', ' '];
 export const GHOST_MAX_MINUTES = 720;
 export const GHOST_PRESETS = [5, 10, 30, 60] as const;
 /** 底部展示的版本号。 */
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '2.0.0';
 
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'auto', label: '跟随系统' },
@@ -80,9 +80,79 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: '深色' },
 ];
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+interface SectionProps {
+  title: string;
+  keywords?: string;
+  children: ReactNode;
+}
+
+/** 只索引设置名称、说明和预设选项，绝不检索输入框值或编辑草稿。 */
+function sectionIndex({ title, keywords, children }: SectionProps) {
+  const labels = [title, keywords];
+  Children.forEach(children, (child) => {
+    if (!isValidElement<{ label: string; hint?: string; children?: ReactNode }>(child) || child.type !== Row) return;
+    labels.push(child.props.label, child.props.hint);
+    Children.forEach(child.props.children, (control) => {
+      if (isValidElement<{ options: { label: string }[] }>(control) && control.type === Segmented) {
+        labels.push(...control.props.options.map((option) => option.label));
+      }
+    });
+  });
+  return labels.join(' ').toLowerCase();
+}
+
+/** 隐藏而不卸载分区，搜索时保留正在编辑的草稿。 */
+function SettingsResults({ children }: { children: ReactNode }) {
+  const [query, setQuery] = useState('');
+  const results = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const terms = query.toLowerCase().trim().split(/\s+/);
+  const sections = Children.toArray(children).map((child) => {
+    const index = isValidElement<SectionProps>(child) ? sectionIndex(child.props) : '';
+    return { child, matches: terms.every((term) => index.includes(term)) };
+  });
+  const count = sections.filter((section) => section.matches).length;
+  useEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  }, [query]);
   return (
-    <section className="border-b border-line px-comfortable py-base last:border-b-0">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-tight border-b border-line bg-surface px-base py-tight">
+        <label className="flex min-w-0 flex-1 items-center gap-tight rounded-input border border-line-strong px-tight focus-within:border-primary">
+          <Search size={14} className="text-ink-2" aria-hidden />
+          <input
+            data-settings-search=""
+            ref={input}
+            value={query}
+            placeholder="搜索设置项、快捷键或选项"
+            aria-label="搜索设置项"
+            onChange={(event) => setQuery(event.target.value)}
+            className="h-[34px] min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+          />
+          <kbd className="cc-keycap">Ctrl+F</kbd>
+        </label>
+        {query && (
+          <button type="button" aria-label="清空设置搜索" className="cc-control bg-surface-2 text-ink" onClick={() => {
+            setQuery('');
+            input.current?.focus();
+          }}>
+            <X size={14} aria-hidden />
+          </button>
+        )}
+      </div>
+      <div ref={results} className="cc-scroll min-h-0 flex-1 overflow-y-auto pb-base">
+        {query && <p role="status" className="px-comfortable pt-tight text-[12px] text-ink-2">
+          {count ? '找到 ' + count + ' 个相关分区' : '没有匹配的设置项，请尝试其他关键词'}
+        </p>}
+        {sections.map(({ child, matches }, index) => <div key={index} hidden={!matches}>{child}</div>)}
+      </div>
+    </div>
+  );
+}
+
+function Section({ title, children }: SectionProps) {
+  return (
+    <section className="border-b border-line px-comfortable py-base">
       <h3 className="mb-snug text-[12px] font-semibold text-ink">{title}</h3>
       <div className="flex flex-col gap-snug">{children}</div>
     </section>
@@ -116,6 +186,7 @@ function Segmented<T extends string | number>({
         <button
           key={String(option.value)}
           type="button"
+          aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
           className={cn(
             'rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
@@ -131,11 +202,12 @@ function Segmented<T extends string | number>({
   );
 }
 
-function Toggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={on}
       onClick={() => onChange(!on)}
       // ★ 状态补齐（P2）：悬停/按压沿用主按钮的 opacity 语言（hover:opacity-90 同款），
@@ -401,7 +473,7 @@ export function SettingsView({
   }
 
   return (
-    <div className="cc-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pb-base">
+    <SettingsResults>
       <Section title="快捷键">
         <Row
           label="唤起面板"
@@ -443,12 +515,13 @@ export function SettingsView({
         </Row>
         <Row
           label="Enter 自动粘贴"
-          hint="关闭后双击记录只复制到剪贴板，不自动贴回原窗口"
+          hint="关闭后回车或双击仅复制。目标窗口以管理员权限运行时，请手动按 Ctrl+V 粘贴。"
         >
-          <Toggle on={settings.autoPaste} onChange={(autoPaste) => onUpdate({ autoPaste })} />
+          <Toggle label="Enter 自动粘贴" on={settings.autoPaste} onChange={(autoPaste) => onUpdate({ autoPaste })} />
         </Row>
         <Row label="开机自启动" hint="登录 Windows 后自动在托盘运行">
           <Toggle
+            label="开机自启动"
             on={autoStartOn}
             onChange={() => {
               const step = autoStartClick({ on: autoStartOn });
@@ -470,6 +543,29 @@ export function SettingsView({
             options={THEME_OPTIONS}
             onChange={(theme) => onUpdate({ theme })}
           />
+        </Row>
+        <Row label="主题风格">
+          <Segmented
+            value={settings.themePreset ?? 'slate'}
+            options={[
+              { value: 'slate' as const, label: 'Slate 现代冷灰' },
+              { value: 'paper' as const, label: 'Paper 温润纸感' },
+            ]}
+            onChange={(themePreset) => onUpdate({ themePreset })}
+          />
+        </Row>
+        <Row label="列表密度">
+          <Segmented
+            value={settings.uiDensity ?? 'compact'}
+            options={[
+              { value: 'compact' as const, label: '紧凑' },
+              { value: 'comfortable' as const, label: '舒适' },
+            ]}
+            onChange={(uiDensity) => onUpdate({ uiDensity })}
+          />
+        </Row>
+        <Row label="默认开启右侧预览栏" hint="列表按空格可切换预览，窄窗口下自动收起。">
+          <Toggle label="默认开启右侧预览栏" on={settings.inspectorOpen !== false} onChange={(inspectorOpen) => onUpdate({ inspectorOpen })} />
         </Row>
         <Row
           label="毛玻璃"
@@ -546,7 +642,7 @@ export function SettingsView({
           />
         </Row>
         <Row label="失焦自动隐藏" hint="点走焦点后小组件自动收起">
-          <Toggle on={settings.hideOnBlur} onChange={(hideOnBlur) => onUpdate({ hideOnBlur })} />
+          <Toggle label="失焦自动隐藏" on={settings.hideOnBlur} onChange={(hideOnBlur) => onUpdate({ hideOnBlur })} />
         </Row>
         <Row label="当前形态">
           <button
@@ -559,7 +655,17 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="排除的应用">
+      <Section title="链接隐私" keywords="URL 预览 联网 标题">
+        <Row label="允许为新复制公网链接联网抓取标题" hint="默认关闭。开启后会访问链接所在网站以获取标题和图标，本地网址解析始终可用。">
+          <Toggle
+            label="允许为新复制公网链接联网抓取标题"
+            on={settings.urlPreviewEnabled === true}
+            onChange={(urlPreviewEnabled) => onUpdate({ urlPreviewEnabled })}
+          />
+        </Row>
+      </Section>
+
+      <Section title="排除的应用" keywords="隐私 来源 过滤 白名单">
         <Row
           label="不记录这些来源"
           hint="填 exe 文件名（也可以直接粘完整路径），来自它们的复制不会被记录"
@@ -569,6 +675,7 @@ export function SettingsView({
             onChange={(event) => setExcludeDraft(event.target.value)}
             onKeyDown={(event) => {
               // 回车即添加：这类「输入 + 加一条」的框，用户按回车的概率远高于点按钮。
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 addExclude();
@@ -632,7 +739,7 @@ export function SettingsView({
         <p className="text-[11px] leading-[1.6] text-ink-3">{excludeAppsHint(settings.excludeApps)}</p>
       </Section>
 
-      <Section title="AI 模型">
+      <Section title="AI 模型" keywords="添加 编辑 测试 协议">
         {aiProviders.length === 0 ? (
           <p className="text-[11px] leading-[1.6] text-ink-3">
             还没有配置模型。添加一个之后，就能在优化提示词时用它改写内容。
@@ -768,7 +875,7 @@ export function SettingsView({
         )}
       </Section>
 
-      <Section title="文字识别">
+      <Section title="文字识别" keywords="OCR 下载">
         {/*
           ★ 状态文案直接复用 ocrView 的纯函数：面板与设置页说的是同一句话，
             两处各写一份迟早会有一处忘了改（尤其是失败原因那一支）。
@@ -816,7 +923,7 @@ export function SettingsView({
         </Row>
       </Section>
 
-      <Section title="数据">
+      <Section title="数据" keywords="幽灵模式 暂停监听 导入备份包">
         <Row label="清空未收藏" hint="保留已收藏的记录">
           <button
             type="button"
@@ -1061,6 +1168,6 @@ export function SettingsView({
         </Row>
         <Row label="问题反馈" hint="遇到问题请在 GitHub 仓库提 issue，附上数据目录里 logs 文件夹下的日志。" />
       </Section>
-    </div>
+    </SettingsResults>
   );
 }

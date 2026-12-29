@@ -36,15 +36,15 @@ describe('menuItemsFor', () => {
     expect(labels({ kind: 'text', pinned: true })).not.toContain('收藏');
   });
 
-  // ⑥ 智能整理加了两项（tags / folder）、v1.0.0 ⑤ 又加了 assist 之后，这条完整顺序断言
-  // 必须同步——完整顺序断言天生钉住整个数组，多一项就红。期望值只补新增项、位置即真实
-  // 插入位置，语义不变。图片那一份**不补** assist：AI 助手只处理文本。
-  it('顺序：view → copy → paste → paste-plain → optimize → assist → tags → folder → pin → remove', () => {
+  it('菜单顺序包含队列、贴图与片段，图片没有文本操作', () => {
     expect(actions({ kind: 'text', pinned: false, truncated: true })).toEqual([
       'view',
       'copy',
       'paste',
       'paste-plain',
+      'enqueue-stack',
+      'pin-to-screen',
+      'save-snippet',
       'optimize',
       'assist',
       'tags',
@@ -58,6 +58,8 @@ describe('menuItemsFor', () => {
       'qr',
       'copy',
       'paste',
+      'enqueue-stack',
+      'pin-to-screen',
       'tags',
       'folder',
       'pin',
@@ -89,6 +91,8 @@ describe('menuItemsFor', () => {
       'qr',
       'copy',
       'paste',
+      'enqueue-stack',
+      'pin-to-screen',
       'tags',
       'folder',
       'pin',
@@ -157,10 +161,29 @@ describe('menuItemsFor', () => {
     }
   });
 
-  it('图片没有 optimize，标签仍紧跟在 paste 之后', () => {
+  it('图片在贴图之后提供标签', () => {
     const list = actions({ kind: 'image', pinned: false });
     expect(list).not.toContain('optimize');
-    expect(list.indexOf('tags')).toBe(list.indexOf('paste') + 1);
+    expect(list.indexOf('tags')).toBe(list.indexOf('pin-to-screen') + 1);
+  });
+
+  it('贴图和队列有快捷键，文件可入队和贴图但不存片段', () => {
+    const entries = menuItemsFor({ kind: 'code', pinned: false });
+    expect(entries).toContainEqual({ action: 'enqueue-stack', label: '加入顺序粘贴队列', hint: 'Ctrl+Shift+S' });
+    expect(entries).toContainEqual({ action: 'pin-to-screen', label: '贴图置顶', hint: 'Ctrl+T' });
+    expect(entries).toContainEqual({ action: 'save-snippet', label: '存入片段库' });
+    const files = actions({ kind: 'files', pinned: false });
+    expect(files).toContain('enqueue-stack');
+    expect(files).toContain('pin-to-screen');
+    expect(files).not.toContain('save-snippet');
+  });
+
+  it.each([true, false])('文件记录不论收藏状态均有唯一的 Ctrl+T 贴图入口（收藏 %s）', (pinned) => {
+    const menu = menuItemsFor({ kind: 'files', pinned });
+    expect(menu.filter((entry) => entry.action === 'pin-to-screen')).toEqual([
+      { action: 'pin-to-screen', label: '贴图置顶', hint: 'Ctrl+T' },
+    ]);
+    expect(menu.find((entry) => entry.action === 'pin')?.label).toBe(pinned ? '取消收藏' : '收藏');
   });
 
   it('两项的文案带省略号（点了还要再选，不是立即执行）', () => {

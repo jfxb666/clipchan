@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ClipCard } from './ClipCard';
-import type { ListBodyProps } from './listBody';
+import { cardPropsFor, type ListBodyProps } from './listBody';
 import { columnCountOf, distributeColumns } from './masonry';
 
 /** 首帧还没量到容器宽度时的兜底宽度（约等于一列多一点，量到后立刻校正）。 */
@@ -12,18 +12,9 @@ const INITIAL_WIDTH = 320;
  * ★ 不用 CSS columns：CSS 多列是「先竖后横」的填充顺序，会把时间顺序读成从左到右，
  *   且卡片 hover 位移会跨列撕裂。这里显式算列数组，顺序完全由 distributeColumns 决定。
  */
-export function MasonryList({
-  items,
-  selectedIds,
-  term,
-  onSelect,
-  onPaste,
-  onTogglePin,
-  onHover,
-  onOptimize,
-  onContextMenu,
-  onDragStart,
-}: ListBodyProps) {
+export function MasonryList(props: ListBodyProps) {
+  const { items } = props;
+  const card = cardPropsFor(props);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(INITIAL_WIDTH);
 
@@ -57,19 +48,7 @@ export function MasonryList({
       {buckets.map((bucket, index) => (
         <div key={index} className="flex min-w-0 flex-1 flex-col gap-tight">
           {bucket.map((item) => (
-            <ClipCard
-              key={item.id}
-              item={item}
-              selected={selectedIds.includes(item.id)}
-              term={term}
-              onSelect={onSelect}
-              onPaste={onPaste}
-              onTogglePin={onTogglePin}
-              onHover={onHover}
-              onOptimize={onOptimize}
-              onContextMenu={onContextMenu}
-              onDragStart={onDragStart}
-            />
+            <ClipCard key={item.id} {...card(item)} stacked={columnWidth < 350} />
           ))}
         </div>
       ))}

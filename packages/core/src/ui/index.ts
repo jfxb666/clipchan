@@ -4,6 +4,12 @@
  * 组件内部依赖（store / platform）由 core 自己解析，宿主不必关心。
  */
 export { App } from './App';
+export { InspectorPane, type InspectorPaneProps } from './InspectorPane';
+export * from './inspectorLogic';
+export { ActionPalette, type ActionPaletteProps } from './ActionPalette';
+export * from './actionPaletteLogic';
+export { PasteStackBar, type PasteStackBarProps } from './PasteStackBar';
+export * from './pasteStackBarLogic';
 export { TitleBar } from './TitleBar';
 export { Sidebar, NAV_ITEMS, type NavItem } from './Sidebar';
 export { SearchBar } from './SearchBar';

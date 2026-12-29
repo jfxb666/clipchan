@@ -89,15 +89,49 @@ describe('positionFor - 主窗口', () => {
     expect(rect.y).toBeLessThan(Math.round((984 - MAIN_HEIGHT) / 2));
   });
 
-  it('记忆位置仍有效时原样沿用', () => {
-    const remembered = { x: 300, y: 220, width: 900, height: 620 };
+  it('同屏原样沿用用户位置和自定义尺寸', () => {
+    const remembered = { x: 300, y: 220, width: 1050, height: 733 };
     const rect = positionFor({
       mode: 'main',
       display: primary,
       displays: [primary, secondary],
       remembered,
     });
-    expect(rect).toEqual({ x: 300, y: 220, width: MAIN_WIDTH, height: MAIN_HEIGHT });
+    expect(rect).toEqual(remembered);
+  });
+
+  it('主屏缩放到 1040×700 后，鼠标移到副屏时保留该尺寸并在副屏居中偏上', () => {
+    const displays = [primary, secondary];
+    const remembered = { x: 300, y: 220, width: 1040, height: 700 };
+    const display = displayForPoint(displays, { x: 2400, y: 350 });
+    expect(display).toBe(secondary);
+    const rect = positionFor({ mode: 'main', display: display!, displays, remembered });
+    expect(rect).toEqual({ x: 2040, y: 102, width: 1040, height: 700 });
+    expect(displayForPoint(displays, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })).toBe(secondary);
+  });
+
+  it('跨屏窗口按中心点归属，中心恰好在右边界时属于右屏', () => {
+    const remembered = { x: 1420, y: 100, width: 1000, height: 600 };
+    const displays = [primary, secondary];
+    expect(positionFor({ mode: 'main', display: primary, displays, remembered }))
+      .toEqual({ x: 460, y: 180, width: 1000, height: 600 });
+    expect(positionFor({ mode: 'main', display: secondary, displays, remembered })).toEqual(remembered);
+  });
+
+  it('记忆位置仍需满足工作区可见要求，坐标失效时也夹取尺寸', () => {
+    const remembered = { x: 100, y: 200, width: 1300, height: 350 };
+    expect(positionFor({ mode: 'main', display: primary, displays: [], remembered }))
+      .toEqual({ x: 360, y: 240, width: 1200, height: 480 });
+    expect(positionFor({ mode: 'main', display: primary, remembered: { ...remembered, width: 500, height: 1100 } }))
+      .toEqual({ x: 100, y: 200, width: 720, height: 900 });
+  });
+
+  it('无效尺寸回到默认，合法的小数尺寸取整', () => {
+    const remembered = { x: 100, y: 100, width: NaN, height: -1 };
+    expect(positionFor({ mode: 'main', display: primary, remembered }))
+      .toEqual({ x: 510, y: 170, width: 900, height: 620 });
+    expect(positionFor({ mode: 'main', display: primary, remembered: { ...remembered, height: 710.8 } }))
+      .toMatchObject({ width: 900, height: 711 });
   });
 
   it('记忆位置已不在任何显示器内 → 回落居中偏上', () => {

@@ -9,6 +9,7 @@ import type {
   HotkeyStatus,
   KindFilter,
   ListQuery,
+  PasteResult,
   Settings,
   TagCountDTO,
   TextExportFormat,
@@ -16,6 +17,10 @@ import type {
 } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import { parseSearch, type SearchNode, type SearchTimeRange } from '../logic/searchQuery';
+import {
+  clearPasteStack, createPasteStack, enqueueItems, peekNextItem, popNextItem, removeQueueItem,
+  toggleStackOrder, type PasteStackState,
+} from '../logic/pasteStack';
 import { getPlatform } from '../platform/adapter';
 import {
   GHOST_RESUME_TOAST,
@@ -74,11 +79,25 @@ export interface MergeHint {
   count: number;
 }
 
+/** 失败后只重试原请求，避免改选或切换粘贴模式后贴错内容。 */
+export interface PasteRequest {
+  itemId?: string;
+  fromStack?: boolean;
+  send: () => Promise<PasteResult>;
+  onSuccess?: () => void;
+  /** 优化视图会自行展示平台返回的提示。 */
+  handlesToast?: boolean;
+}
+
 export interface ClipStoreState {
   view: View;
   mode: AppMode;
   kind: KindFilter;
   q: string;
+  queryPending: boolean;
+  pasteStack: PasteStackState;
+  pastingId: string | null;
+  pasteBanner: { text: string; tone: ToastTone; itemId?: string } | null;
   items: ClipItemDTO[];
   /** 主选中项（列表键盘焦点），等价于 selectedIds[0]。 */
   selectedId: string | null;
@@ -186,12 +205,14 @@ export interface ClipStoreActions {
   setKind(kind: KindFilter): void;
   /** 搜索词：防抖 300ms 后请求，连打多次只发一次。 */
   setQuery(q: string): void;
+  flushQuery(): Promise<void>;
+  clearFilters(): Promise<void>;
   /** 首屏 / 重新加载（offset 0，替换列表）。 */
   load(): Promise<void>;
   /** 滚到底加载下一页；hasMore=false 时不发请求。 */
   loadMore(): Promise<void>;
   select(id: string | null, opts?: { multi?: boolean }): void;
-  moveSelection(delta: number): void;
+  moveSelection(delta: number, limit?: number): Promise<void>;
   setHovered(id: string | null): void;
   togglePin(id: string): Promise<void>;
   remove(id: string | string[]): Promise<void>;
@@ -203,7 +224,17 @@ export interface ClipStoreActions {
    * 内部动作，但导出到 actions 上便于单测直接驱动。
    */
   armUndo(ids: string[]): void;
-  pasteSelected(): Promise<void>;
+  pasteSelected(plain?: boolean): Promise<void>;
+  pasteItem(id: string, plain?: boolean): Promise<void>;
+  runPaste(request: PasteRequest): Promise<PasteResult>;
+  dismissPasteBanner(): void;
+  retryPaste(): Promise<void>;
+  enqueueToStack(ids: string[]): void;
+  removeFromStack(id: string): void;
+  togglePasteStackOrder(): void;
+  pasteNextFromStack(): Promise<void>;
+  skipNextFromStack(): void;
+  clearStack(): void;
   mergeSelected(): Promise<void>;
   clearUnpinned(): Promise<void>;
   /** 键盘 Ctrl+Delete：第一次只提示，3 秒内再按一次才执行（与设置页的两次点击确认对齐）。 */
@@ -395,6 +426,14 @@ let confirmTimer: ReturnType<typeof setTimeout> | null = null;
 /** 撤销窗口（删除后 3 秒内可反悔）的到期定时器。 */
 let undoWindowTimer: ReturnType<typeof setTimeout> | null = null;
 let loadSeq = 0;
+// 重试闭包不进入可序列化的 store，关闭提示或重置时释放暂存的转换正文。
+let retryRequest: PasteRequest | null = null;
+
+function cancelQueryTimer(): void {
+  if (queryTimer !== null) clearTimeout(queryTimer);
+  queryTimer = null;
+}
+
 let toastSeq = 0;
 let unsubscribers: (() => void)[] = [];
 
@@ -413,13 +452,34 @@ function unref(timer: ReturnType<typeof setTimeout>): void {
   if (typeof t.unref === 'function') t.unref();
 }
 
-/**
- * 主题落到 :root[data-theme]。浏览器/Electron 里生效；Node 单测里 document 不存在，
- * 静默跳过（这样 store 可以在纯 Node 环境里被断言）。
- */
-function applyTheme(theme: Settings['theme']): void {
+/** 仅缓存外观，等宿主返回设置前即可使用上一次的配色。 */
+function initialSettings(): Settings {
+  const settings = { ...DEFAULT_SETTINGS };
+  if (typeof document === 'undefined') return settings;
+  try {
+    const theme = localStorage.getItem('clipchan.theme');
+    if (theme === 'dark' || theme === 'light' || theme === 'auto') settings.theme = theme;
+    if (localStorage.getItem('clipchan.themePreset') === 'paper') settings.themePreset = 'paper';
+    if (localStorage.getItem('clipchan.uiDensity') === 'comfortable') settings.uiDensity = 'comfortable';
+  } catch {
+    // 存储被禁用时仍使用默认外观。
+  }
+  return settings;
+}
+
+function applyTheme({ theme = 'auto', themePreset = 'slate', uiDensity = 'compact' }: Settings): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.setAttribute('data-theme', theme);
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme);
+  root.setAttribute('data-preset', themePreset);
+  root.setAttribute('data-density', uiDensity);
+  try {
+    localStorage.setItem('clipchan.theme', theme);
+    localStorage.setItem('clipchan.themePreset', themePreset);
+    localStorage.setItem('clipchan.uiDensity', uiDensity);
+  } catch {
+    // 私密浏览或配额不足不能阻止 DOM 同步与设置落库。
+  }
 }
 
 /** 初始状态（每次取一份新对象，避免共享可变数组）。 */
@@ -429,6 +489,10 @@ function initialState(): ClipStoreState {
     mode: 'main',
     kind: 'all',
     q: '',
+    queryPending: false,
+    pasteStack: createPasteStack(),
+    pastingId: null,
+    pasteBanner: null,
     items: [],
     selectedId: null,
     selectedIds: [],
@@ -436,7 +500,7 @@ function initialState(): ClipStoreState {
     hasMore: false,
     total: 0,
     loading: false,
-    settings: { ...DEFAULT_SETTINGS },
+    settings: initialSettings(),
     ghost: { ...INITIAL_GHOST },
     capabilities: { ...INITIAL_CAPABILITIES },
     hotkeys: { ...INITIAL_HOTKEYS },
@@ -465,10 +529,8 @@ function initialState(): ClipStoreState {
 /** 重置到初始状态：单测每个用例之间调用，保证用例互不影响。 */
 export function resetClipStore(): void {
   unbindClipStore();
-  if (queryTimer) {
-    clearTimeout(queryTimer);
-    queryTimer = null;
-  }
+  cancelQueryTimer();
+  retryRequest = null;
   if (confirmTimer) {
     clearTimeout(confirmTimer);
     confirmTimer = null;
@@ -477,7 +539,7 @@ export function resetClipStore(): void {
     clearTimeout(undoWindowTimer);
     undoWindowTimer = null;
   }
-  loadSeq = 0;
+  ++loadSeq;
   useClipStore.setState(initialState());
 }
 
@@ -504,31 +566,57 @@ export const useClipStore = create<ClipStore>((set, get) => ({
 
   setKind: (kind) => {
     if (get().kind === kind) return;
-    set({ kind, selectedIds: [], mergeHint: null });
+    set({ kind, selectedIds: [], selectedId: null, mergeHint: null });
     void get().load();
   },
 
   setQuery: (q) => {
     // ★ 语法错误提示必须立刻可见：它跟着输入框走，等 300ms 防抖才更新会让人以为没反应。
     //   请求本身仍然防抖（连打多次只发一次）。
-    set({ q, searchErrors: buildSearch(q).errors });
-    if (queryTimer) clearTimeout(queryTimer);
-    queryTimer = setTimeout(() => {
-      queryTimer = null;
-      void get().load();
-    }, QUERY_DEBOUNCE_MS);
+    // 新输入立即废弃旧请求，防止它在新防抖期间提交结果。
+    ++loadSeq;
+    cancelQueryTimer();
+    queryTimer = setTimeout(() => void get().load(), QUERY_DEBOUNCE_MS);
+    set({ q, searchErrors: buildSearch(q).errors, queryPending: true });
+  },
+
+  flushQuery: async () => {
+    // 等最后一次查询提交，而非绑定某个可能已过期、甚至永不返回的请求。
+    while (get().queryPending) {
+      if (queryTimer !== null) {
+        cancelQueryTimer();
+        void get().load();
+      }
+      if (!get().queryPending) return;
+      await new Promise<void>((resolve) => {
+        const off = useClipStore.subscribe((state) => {
+          if (state.queryPending && queryTimer === null) return;
+          off();
+          resolve();
+        });
+      });
+    }
+  },
+
+  clearFilters: () => {
+    cancelQueryTimer();
+    set({
+      kind: 'all', q: '', searchErrors: [], tagFilter: [], folderFilter: undefined,
+      selectedIds: [], selectedId: null, mergeHint: null,
+    });
+    return get().load();
   },
 
   setTagFilter: (tags) => {
     // 与 setKind 同一套理由：条件变了，旧的选中行可能已经不在列表里了。
-    set({ tagFilter: [...tags], selectedIds: [], mergeHint: null });
+    set({ tagFilter: [...tags], selectedIds: [], selectedId: null, mergeHint: null });
     void get().load();
   },
 
   setFolderFilter: (folderId) => {
     // ★ 三个分支分开写（不写成 folderFilter: folderId 的简写）：null 是「只看未归类」这个
     //   真实条件，不是"没给值"。set 里原样存下，由 listQuery 负责保真到 ListQuery。
-    set({ folderFilter: folderId, selectedIds: [], mergeHint: null });
+    set({ folderFilter: folderId, selectedIds: [], selectedId: null, mergeHint: null });
     void get().load();
   },
 
@@ -541,8 +629,9 @@ export const useClipStore = create<ClipStore>((set, get) => ({
   },
 
   load: async () => {
+    cancelQueryTimer();
     const seq = ++loadSeq;
-    set({ loading: true });
+    set({ loading: true, queryPending: true });
     try {
       const platform = getPlatform();
       const query = listQuery(get(), 0);
@@ -568,11 +657,14 @@ export const useClipStore = create<ClipStore>((set, get) => ({
             platform.items.count(query).catch(() => -1),
           ]);
       if (seq !== loadSeq) return;
+      const sorted = sortItems(items);
       const ids = new Set(items.map((it) => it.id));
       const kept = get().selectedIds.filter((id) => ids.has(id));
+      if (!kept.length && sorted.length) kept.push(sorted[0]!.id);
       set({
         // 收藏置顶再入列表：与 SQL 的 ORDER BY pinned DESC, created_at DESC 对齐。
-        items: sortItems(items),
+        items: sorted,
+        queryPending: false,
         total: counted >= 0 ? counted : items.length,
         hasMore: items.length >= PAGE_SIZE,
         selectedIds: kept,
@@ -581,14 +673,17 @@ export const useClipStore = create<ClipStore>((set, get) => ({
       });
     } catch (err) {
       if (seq !== loadSeq) return;
-      set({ loading: false, hasMore: false, total: 0 });
+      set({
+        loading: false, queryPending: false, hasMore: false, total: 0,
+        items: [], selectedId: null, selectedIds: [], mergeHint: null,
+      });
       get().toast(errorText(err), 'error');
     }
   },
 
   loadMore: async () => {
     const { hasMore, loading, items } = get();
-    if (!hasMore || loading) return;
+    if (!hasMore || loading || get().queryPending) return;
     const seq = loadSeq;
     set({ loading: true });
     try {
@@ -639,8 +734,10 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     set({ selectedIds: next, selectedId: next[0] ?? null, mergeHint: null });
   },
 
-  moveSelection: (delta) => {
-    const { items, selectedIds } = get();
+  moveSelection: async (delta, limit) => {
+    while (get().queryPending) await get().flushQuery();
+    const { items: all, selectedIds } = get();
+    const items = limit === undefined ? all : all.slice(0, limit);
     if (items.length === 0) return;
     const currentId = selectedIds[0] ?? null;
     const index = currentId ? items.findIndex((it) => it.id === currentId) : -1;
@@ -715,19 +812,22 @@ export const useClipStore = create<ClipStore>((set, get) => ({
 
   setItemTags: async (id, tags) => {
     const before = get().items;
+    const sequence = loadSeq;
     const next = before.map((it) => (it.id === id ? { ...it, tags: [...tags] } : it));
     // 乐观更新：标签面板点一下就关，等 IPC 回来再变会顿一下；失败回滚。
     set({ items: next });
     try {
       await getPlatform().items.setTags(id, tags);
     } catch (err) {
-      set({ items: before });
+      // 写入失败时，禁止用旧快照覆盖后续查询的结果。
+      if (sequence === loadSeq) set({ items: before });
       get().toast(errorText(err), 'error');
     }
   },
 
   setItemFolder: async (id, folderId) => {
     const before = get().items;
+    const sequence = loadSeq;
     /**
      * ★ 这里只改本地那一条的 folderId，**不**按当前筛选把它摘掉。
      * 原因：按文件夹筛选时，「改完可能已不属于当前筛选」要靠主进程广播的 itemsChanged
@@ -742,7 +842,8 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     try {
       await getPlatform().items.setFolder(id, folderId);
     } catch (err) {
-      set({ items: before });
+      // 写入失败时，禁止用旧快照覆盖后续查询的结果。
+      if (sequence === loadSeq) set({ items: before });
       get().toast(errorText(err), 'error');
     }
   },
@@ -815,13 +916,15 @@ export const useClipStore = create<ClipStore>((set, get) => ({
 
   togglePin: async (id) => {
     const before = get().items;
+    const sequence = loadSeq;
     const next = before.map((it) => (it.id === id ? { ...it, pinned: !it.pinned } : it));
     // 乐观更新：星标立刻翻面、收藏项立刻置顶；失败再回滚。
     set({ items: sortItems(next) });
     try {
       await getPlatform().items.togglePin(id);
     } catch (err) {
-      set({ items: before });
+      // 写入失败时，禁止用旧快照覆盖后续查询的结果。
+      if (sequence === loadSeq) set({ items: before });
       get().toast(errorText(err), 'error');
     }
   },
@@ -830,6 +933,7 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     const ids = Array.isArray(id) ? id : [id];
     if (ids.length === 0) return;
     const before = get().items;
+    const sequence = loadSeq;
     const gone = new Set(ids);
     const kept = get().selectedIds.filter((x) => !gone.has(x));
     set({
@@ -842,7 +946,8 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     try {
       for (const one of ids) await getPlatform().items.remove(one);
     } catch (err) {
-      set({ items: before });
+      // 写入失败时，禁止用旧快照覆盖后续查询的结果。
+      if (sequence === loadSeq) set({ items: before });
       get().toast(errorText(err), 'error');
       return;
     }
@@ -971,19 +1076,120 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     await get().remove(ids);
   },
 
-  pasteSelected: async () => {
-    const { selectedIds, items } = get();
-    const id = selectedIds[0] ?? items[0]?.id;
-    if (!id) return;
-    try {
-      const result = await getPlatform().items.paste(id);
-      const { text, tone } = pasteToast(result);
-      get().toast(text, tone);
-      // 粘贴成功给对应行发一次闪动信号（P3 动效层 b）：Enter 路径与双击同享这份反馈。
-      if (result.ok) get().flashItem(id);
-    } catch (err) {
-      get().toast(errorText(err), 'error');
+  pasteSelected: async (plain = false) => {
+    if (get().pastingId !== null) return;
+    while (get().queryPending) await get().flushQuery();
+    const { selectedId, items } = get();
+    const id = selectedId ?? items[0]?.id;
+    if (id) await get().pasteItem(id, plain);
+  },
+
+  pasteItem: async (id, plain = false) => {
+    if (get().pastingId !== null) return;
+    while (get().queryPending) await get().flushQuery();
+    const item = get().items.find((entry) => entry.id === id);
+    if (!item || get().pastingId !== null) return;
+    if (plain && item.kind === 'image') {
+      get().toast('所选记录没有可粘贴的纯文本', 'warn');
+      return;
     }
+    if (get().selectedId !== id) get().select(id);
+    await get().runPaste({
+      itemId: id,
+      send: () => plain ? getPlatform().items.pastePlain(id) : getPlatform().items.paste(id),
+    });
+  },
+
+  runPaste: async (request) => {
+    if (get().pastingId !== null) return { ok: false, reason: 'send-failed' };
+    const { itemId, fromStack } = request;
+    const keepPanel = get().mode !== 'main' || get().pasteStack.active;
+    retryRequest = null;
+    set({ pastingId: itemId ?? 'text', pasteBanner: null });
+    try {
+      let result: PasteResult;
+      try {
+        result = await request.send();
+      } catch (err) {
+        retryRequest = request;
+        const text = '粘贴失败，请重试。' + errorText(err);
+        set({ pasteBanner: { text, tone: 'error', itemId } });
+        get().toast(text, 'error');
+        return { ok: false, reason: 'send-failed' };
+      }
+      const hint = pasteToast(result);
+      if (!result.ok) {
+        retryRequest = request;
+        const text = result.reason === 'elevated' ? hint.text + '，请按 Ctrl+V'
+          : result.reason === 'no-target' ? '未能自动贴回目标窗口，' + hint.text : hint.text;
+        set({ pasteBanner: { text, tone: hint.tone, itemId } });
+        // 全文与 OCR 浮层可能挡住主列表的横幅。
+        if (!request.handlesToast) get().toast(text, hint.tone);
+        return result;
+      }
+      if (fromStack && itemId) set({ pasteStack: removeQueueItem(get().pasteStack, itemId) });
+      if (itemId) get().flashItem(itemId);
+      if (!request.handlesToast) get().toast(hint.text, hint.tone);
+      request.onSuccess?.();
+      if (!keepPanel && !fromStack && get().mode === 'main' && !get().pasteStack.active) {
+        try {
+          await getPlatform().app.hide();
+        } catch {
+          // 内容已经投递成功，窗口操作失败不能触发再次粘贴。
+          get().toast('已粘贴，未能自动隐藏面板', 'warn');
+        }
+      }
+      return result;
+    } finally {
+      set({ pastingId: null });
+    }
+  },
+
+  dismissPasteBanner: () => {
+    retryRequest = null;
+    set({ pasteBanner: null });
+  },
+
+  retryPaste: async () => {
+    if (retryRequest) await get().runPaste(retryRequest);
+  },
+
+  enqueueToStack: (ids) => {
+    if (get().pastingId !== null) return;
+    const next = enqueueItems(get().pasteStack, ids);
+    if (next === get().pasteStack) return;
+    if (retryRequest?.fromStack && peekNextItem(next) !== retryRequest.itemId) get().dismissPasteBanner();
+    set({ pasteStack: next });
+  },
+
+  removeFromStack: (id) => {
+    if (get().pastingId !== null) return;
+    if (retryRequest?.fromStack && retryRequest.itemId === id) get().dismissPasteBanner();
+    set({ pasteStack: removeQueueItem(get().pasteStack, id) });
+  },
+
+  togglePasteStackOrder: () => {
+    if (get().pastingId !== null) return;
+    if (retryRequest?.fromStack) get().dismissPasteBanner();
+    set({ pasteStack: toggleStackOrder(get().pasteStack) });
+  },
+
+  pasteNextFromStack: async () => {
+    const id = peekNextItem(get().pasteStack);
+    if (!id || get().pastingId !== null) return;
+    await get().runPaste({ itemId: id, fromStack: true, send: () => getPlatform().items.paste(id) });
+  },
+
+  skipNextFromStack: () => {
+    if (get().pastingId !== null) return;
+    if (retryRequest?.fromStack) get().dismissPasteBanner();
+    set({ pasteStack: popNextItem(get().pasteStack).state });
+  },
+
+  clearStack: () => {
+    if (get().pastingId !== null) return;
+    if (retryRequest?.fromStack) get().dismissPasteBanner();
+    set({ pasteStack: clearPasteStack() });
   },
 
   mergeSelected: async () => {
@@ -1110,17 +1316,17 @@ export const useClipStore = create<ClipStore>((set, get) => ({
     const before = get().settings;
     const merged = { ...before, ...patch };
     set({ settings: merged });
-    if (patch.theme) applyTheme(patch.theme);
+    applyTheme(merged);
     try {
       const saved = await getPlatform().settings.set(patch);
       set({ settings: saved });
-      if (saved.theme !== merged.theme) applyTheme(saved.theme);
+      applyTheme(saved);
       if (patch.widgetSize !== undefined && patch.widgetSize !== before.widgetSize) {
         await getPlatform().app.setWidgetSize(saved.widgetSize);
       }
     } catch (err) {
       set({ settings: before });
-      applyTheme(before.theme);
+      applyTheme(before);
       get().toast(errorText(err), 'error');
     }
   },
@@ -1236,7 +1442,7 @@ export function bindClipStore(): () => void {
     }),
     platform.settings.onChanged((settings) => {
       set({ settings });
-      applyTheme(settings.theme);
+      applyTheme(settings);
     }),
     platform.ghost.onChanged((ghost) => {
       const wasActive = get().ghost.active;
@@ -1286,5 +1492,5 @@ export function unbindClipStore(): void {
  * theme='auto' 时 CSS 的 prefers-color-scheme 会接管，这里只是把选择落成属性。
  */
 export function applyStoredTheme(): void {
-  applyTheme(useClipStore.getState().settings.theme);
+  applyTheme(useClipStore.getState().settings);
 }

@@ -1,152 +1,259 @@
 /*
- * 剪贴板酱设计令牌 —— 取色自用户提供的应用图标（暖色水彩）。
- *
- * ★ 主题策略（P1 token 收口定稿）：**CSS 变量 + data-theme 是唯一主题机制**。
- *   组件层只用语义工具类（bg-surface / text-ink-2 / border-line …），它们的值全部
- *   指到这里的 --cc-* 变量；切换主题时只换变量值，不换类名。
- *   tailwind.config 的 darkMode:['selector','[data-theme="dark"]'] 仅作为
- *   dark: 变体的兜底开关保留，当前组件层 0 处 dark: 用法 —— 若出现请视为回潮。
- *
- * ★ 对比度（WCAG，本文件值与注释必须互相印证）：
- *   浅色正文 text 13.49:1 / 次级 text-2 5.10:1 —— 均 ≥4.5 达 AA；
- *   深色正文 13.46:1 / 次级 7.61:1 —— 达 AA。
- *   三级 text-3（占位符、弱提示）浅 2.61 / 深 3.91：刻意保持「退后」的视觉层级，
- *   未到 4.5，列为 P2（调亮会破坏层级感，需要连排版一起重排）。
+ * Modern Slate 默认，Warm Paper 可选。颜色方案与预设在根元素上正交切换。
+ * 正文、辅助文字、弱提示在各背景上的实测值见 docs/design/v2.0-ui-design-system.md。
+ * -ink 用于小字，-fill 用于承载 on-accent 的实心按钮，原色仍可用于图形。
  */
 :root {
+  --cc-bg: #F4F6F9;
+  --cc-surface: #FFFFFF;
+  --cc-surface-2: #EEF2F6;
+  --cc-text: #0F172A;
+  --cc-text-2: #475569;
+  --cc-text-3: #5B6B7F;
+  --cc-primary: #2563EB;
+  --cc-primary-soft: #DBEAFE;
+  --cc-on-primary: #FFFFFF;
+  --cc-accent: #0284C7;
+  --cc-accent-soft: #E0F2FE;
+  --cc-on-accent: #FFFFFF;
+  --cc-danger: #DC2626;
+  --cc-warm: #D97706;
+  --cc-pink: #7C3AED;
+  --cc-accent-ink: #0369A1;
+  --cc-warm-ink: #92400E;
+  --cc-danger-ink: #B91C1C;
+  --cc-accent-fill: var(--cc-accent-ink);
+  --cc-border: rgba(15, 23, 42, 0.08);
+  --cc-border-strong: rgba(15, 23, 42, 0.16);
+  --cc-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  --cc-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --cc-badge-text-bg: #E2E8F0;
+  --cc-badge-link-bg: #DBEAFE;
+  --cc-badge-code-bg: #EDE9FE;
+  --cc-badge-image-bg: #FCE7F3;
+  --cc-badge-path-bg: #FEF3C7;
+  --cc-badge-number-bg: #DCFCE7;
+  --cc-badge-files-bg: #E0F2FE;
+  --cc-scroll: rgba(15, 23, 42, 0.22);
+  --cc-glass: rgba(255, 255, 255, 0.84);
+  --cc-glass-fallback: rgba(244, 246, 249, 0.94);
+  --cc-scrim: rgba(15, 23, 42, 0.36);
+  --cc-radius-card: 10px;
+  --cc-radius-button: 8px;
+  --cc-radius-input: 8px;
+  --cc-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --cc-font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
+  --cc-control-height: 28px;
+  --cc-pane-gap: 8px;
+
+  /* 截图 HUD 独立恒暗，所有预设共享。 */
+  --cc-hud-backdrop: #0A0A0B;
+  --cc-hud-panel: rgba(28, 28, 30, 0.96);
+  --cc-hud-border: rgba(255, 255, 255, 0.14);
+  --cc-hud-substrate: rgba(255, 255, 255, 0.10);
+  --cc-hud-divider: rgba(255, 255, 255, 0.18);
+  --cc-hud-accent: #0A84FF;
+  --cc-hud-on-accent: #F5F5F7;
+  --cc-hud-text: #F5F5F7;
+  --cc-hud-text-2: #C7C7CC;
+  --cc-hud-text-3: #8E8E93;
+  --cc-hud-mask: rgba(6, 6, 7, 0.45);
+  --cc-hud-scrim: rgba(6, 6, 7, 0.35);
+  --cc-hud-select-stroke: rgba(6, 6, 7, 0.55);
+}
+
+:root[data-density="comfortable"] {
+  --cc-control-height: 34px;
+  --cc-pane-gap: 12px;
+}
+
+/* 显式深色与跟随系统深色的声明须逐项一致。 */
+:root[data-theme="dark"] {
+  --cc-bg: #0D1017;
+  --cc-surface: #151923;
+  --cc-surface-2: #1D2331;
+  --cc-text: #F1F5F9;
+  --cc-text-2: #94A3B8;
+  --cc-text-3: #7C8AA0;
+  --cc-primary: #38BDF8;
+  --cc-primary-soft: rgba(56, 189, 248, 0.14);
+  --cc-on-primary: #081018;
+  --cc-accent: #818CF8;
+  --cc-accent-soft: rgba(129, 140, 248, 0.16);
+  --cc-on-accent: #0D1017;
+  --cc-danger: #F87171;
+  --cc-warm: #FBBF24;
+  --cc-pink: #C084FC;
+  --cc-accent-ink: var(--cc-accent);
+  --cc-warm-ink: var(--cc-warm);
+  --cc-danger-ink: var(--cc-danger);
+  --cc-accent-fill: var(--cc-accent);
+  --cc-border: rgba(241, 245, 249, 0.08);
+  --cc-border-strong: rgba(241, 245, 249, 0.16);
+  --cc-shadow: 0 16px 40px rgba(2, 6, 23, 0.56);
+  --cc-shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.35);
+  --cc-badge-text-bg: #293344;
+  --cc-badge-link-bg: #142744;
+  --cc-badge-code-bg: #332956;
+  --cc-badge-image-bg: #46263D;
+  --cc-badge-path-bg: #43331B;
+  --cc-badge-number-bg: #153C31;
+  --cc-badge-files-bg: #132C39;
+  --cc-scroll: rgba(241, 245, 249, 0.24);
+  --cc-glass: rgba(21, 25, 35, 0.86);
+  --cc-glass-fallback: rgba(13, 16, 23, 0.95);
+  --cc-scrim: rgba(2, 6, 23, 0.60);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --cc-bg: #0D1017;
+    --cc-surface: #151923;
+    --cc-surface-2: #1D2331;
+    --cc-text: #F1F5F9;
+    --cc-text-2: #94A3B8;
+    --cc-text-3: #7C8AA0;
+    --cc-primary: #38BDF8;
+    --cc-primary-soft: rgba(56, 189, 248, 0.14);
+    --cc-on-primary: #081018;
+    --cc-accent: #818CF8;
+    --cc-accent-soft: rgba(129, 140, 248, 0.16);
+    --cc-on-accent: #0D1017;
+    --cc-danger: #F87171;
+    --cc-warm: #FBBF24;
+    --cc-pink: #C084FC;
+    --cc-accent-ink: var(--cc-accent);
+    --cc-warm-ink: var(--cc-warm);
+    --cc-danger-ink: var(--cc-danger);
+    --cc-accent-fill: var(--cc-accent);
+    --cc-border: rgba(241, 245, 249, 0.08);
+    --cc-border-strong: rgba(241, 245, 249, 0.16);
+    --cc-shadow: 0 16px 40px rgba(2, 6, 23, 0.56);
+    --cc-shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.35);
+    --cc-badge-text-bg: #293344;
+    --cc-badge-link-bg: #142744;
+    --cc-badge-code-bg: #332956;
+    --cc-badge-image-bg: #46263D;
+    --cc-badge-path-bg: #43331B;
+    --cc-badge-number-bg: #153C31;
+    --cc-badge-files-bg: #132C39;
+    --cc-scroll: rgba(241, 245, 249, 0.24);
+    --cc-glass: rgba(21, 25, 35, 0.86);
+    --cc-glass-fallback: rgba(13, 16, 23, 0.95);
+    --cc-scrim: rgba(2, 6, 23, 0.60);
+  }
+}
+
+/* Paper 写在 Slate 后，并在深色与自动模式同时匹配两个属性。 */
+:root[data-preset="paper"] {
   --cc-bg: #FEFBF4;
   --cc-surface: #FFFDF8;
   --cc-surface-2: #F7F1E6;
   --cc-text: #3C2814;
-  --cc-text-2: #8C6450;
-  --cc-text-3: #B49A85;
+  --cc-text-2: #755440;
+  --cc-text-3: #836756;
   --cc-primary: #446971;
   --cc-primary-soft: #E4EEF0;
+  --cc-on-primary: #FFFDF8;
   --cc-accent: #81271E;
   --cc-accent-soft: #F3E0DC;
+  --cc-on-accent: #FFF6F3;
+  --cc-danger: #B3382B;
   --cc-warm: #C8A078;
-  --cc-pink: #DCB4A0;
-  /* 彩色底上的文字/图标：主按钮、警示按钮的标签。浅深两主题同取暖白。 */
-  --cc-on-primary: #FFFDF8; /* on #446971 = 5.89:1 (AA) */
-  --cc-on-accent: #FFF6F3;  /* on #81271E = 8.80:1 (AA) */
-  --cc-danger: #B3382B;     /* on #FFFDF8 = 5.87:1 (AA)；替换原 text-red-400（浅色下仅 2.72:1） */
+  --cc-pink: #94465C;
+  --cc-accent-ink: var(--cc-accent);
+  --cc-warm-ink: #80531C;
+  --cc-danger-ink: var(--cc-danger);
+  --cc-accent-fill: var(--cc-accent);
   --cc-border: rgba(60, 40, 20, 0.08);
   --cc-border-strong: rgba(60, 40, 20, 0.16);
-  --cc-shadow: 0 8px 28px rgba(60, 40, 20, 0.12);
-  --cc-shadow-sm: 0 2px 8px rgba(60, 40, 20, 0.08);
+  --cc-shadow: 0 12px 32px rgba(60, 40, 20, 0.12);
+  --cc-shadow-sm: 0 1px 3px rgba(60, 40, 20, 0.08);
   --cc-badge-text-bg: #F0E4D2;
   --cc-badge-link-bg: #DDE9EC;
   --cc-badge-code-bg: #F0DCD8;
   --cc-badge-image-bg: #F6E3DA;
   --cc-badge-path-bg: #EFE6D6;
   --cc-badge-number-bg: #E9E3D2;
-  --cc-scroll: rgba(60, 40, 20, 0.18);
-  --cc-glass: rgba(255, 253, 248, 0.72);
-  --cc-glass-fallback: rgba(255, 253, 248, 0.88);
-  /* 浮层遮罩：查看全文 / 查看大图这类模态浮层用它压暗背后的内容。 */
+  --cc-badge-files-bg: #DFEAE9;
+  --cc-scroll: rgba(60, 40, 20, 0.22);
+  --cc-glass: rgba(255, 253, 248, 0.84);
+  --cc-glass-fallback: rgba(254, 251, 244, 0.94);
   --cc-scrim: rgba(60, 40, 20, 0.32);
-  --cc-radius-card: 16px;
-  --cc-radius-button: 12px;
-  --cc-radius-input: 10px;
-  --cc-font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-  --cc-font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
-
-  /*
-   * 截图 HUD（CaptureOverlay）：独立小窗盖在屏幕上做框选/标注，**恒暗、不随 data-theme
-   * 切换**（底下是任意用户的桌面内容，只有恒暗面板才可读），所以只定义在这一份。
-   * 取 iOS 深色 HUD 原值；纯白/纯黑按「无 #000/#fff」铁律换成近值。
-   * HUD 蓝是第二强调色（iOS 语义蓝），与应用主强调色（暖红）不一致 —— P2 再定夺收编或豁免。
-   */
-  --cc-hud-backdrop: #0A0A0B;      /* 原 #000：overlay 根节点的底色 */
-  --cc-hud-panel: rgba(28, 28, 30, 0.96);
-  --cc-hud-border: rgba(255, 255, 255, 0.14);   /* 工具条/错误卡边框（原 .14/.16 归一） */
-  --cc-hud-substrate: rgba(255, 255, 255, 0.10); /* 次级按钮底 */
-  --cc-hud-divider: rgba(255, 255, 255, 0.18);
-  --cc-hud-accent: #0A84FF;
-  --cc-hud-on-accent: #F5F5F7;     /* on #0A84FF = 3.35:1（HUD 按钮标签，P2 记录） */
-  --cc-hud-text: #F5F5F7;
-  --cc-hud-text-2: #C7C7CC;
-  --cc-hud-text-3: #8E8E93;
-  --cc-hud-mask: rgba(6, 6, 7, 0.45);           /* 选区外遮罩（原 rgba(0,0,0,.45)） */
-  --cc-hud-scrim: rgba(6, 6, 7, 0.35);          /* 文字草稿输入底 */
-  --cc-hud-select-stroke: rgba(6, 6, 7, 0.55);  /* 画布上选区描边（压在截图像素上） */
 }
 
-/* 深色：夜晚书房。
- * ★ 与下方「auto + 系统深色」块是同一套值的**两份拷贝**，改任何一个都必须同步另一块
- *   —— 之所以重复而不是共用，是因为纯 CSS 无法跨 @media 复用声明块（无预处理器）。 */
-:root[data-theme="dark"] {
+:root[data-preset="paper"][data-theme="dark"] {
   --cc-bg: #1E1813;
   --cc-surface: #2A221B;
   --cc-surface-2: #352B22;
   --cc-text: #F5EDE1;
   --cc-text-2: #C4B2A0;
-  --cc-text-3: #8E7C6B;
+  --cc-text-3: #AC9784;
   --cc-primary: #7FA8B0;
   --cc-primary-soft: #26363A;
-  /* accent #C25A4E → #B55448（P1 唯一一次动现有色值）：原值是中调红，任何浅色文字
-   * 压上去最高只有 4.32:1（纯 #fff）到不了 AA；#B55448 色相不变、ΔRGB≈(13,6,5)，
-   * 配 --cc-on-accent 达 4.56:1。代价：accent 当文字用时对比从 3.62 降到 3.22（本来就
-   * 不到 4.5，P2 单独处理 accent 文字变体）。 */
+  --cc-on-primary: #1E1813;
   --cc-accent: #B55448;
   --cc-accent-soft: #3A241F;
+  --cc-on-accent: #FFF6F3;
+  --cc-danger: #F0908A;
   --cc-warm: #C8A078;
-  --cc-pink: #B98C78;
-  --cc-on-primary: #1E1813; /* on #7FA8B0 = 6.80:1 (AA)；原白字只有 2.58:1 */
-  --cc-on-accent: #FFF6F3;  /* on #B55448 = 4.56:1 (AA) */
-  --cc-danger: #F0908A;     /* on #2A221B = 6.75:1 (AA) */
+  --cc-pink: #E0AFA0;
+  --cc-accent-ink: #F09F93;
+  --cc-warm-ink: var(--cc-warm);
+  --cc-danger-ink: var(--cc-danger);
+  --cc-accent-fill: var(--cc-accent);
   --cc-border: rgba(245, 237, 225, 0.10);
   --cc-border-strong: rgba(245, 237, 225, 0.20);
-  --cc-shadow: 0 8px 28px rgba(6, 6, 7, 0.42);
-  --cc-shadow-sm: 0 2px 8px rgba(6, 6, 7, 0.30);
+  --cc-shadow: 0 16px 40px rgba(6, 6, 7, 0.48);
+  --cc-shadow-sm: 0 1px 2px rgba(6, 6, 7, 0.30);
   --cc-badge-text-bg: #3B3025;
   --cc-badge-link-bg: #24363A;
   --cc-badge-code-bg: #3C2521;
   --cc-badge-image-bg: #3B2B24;
   --cc-badge-path-bg: #362E22;
   --cc-badge-number-bg: #33301F;
-  --cc-scroll: rgba(245, 237, 225, 0.20);
-  --cc-glass: rgba(42, 34, 27, 0.72);
-  --cc-glass-fallback: rgba(42, 34, 27, 0.90);
+  --cc-badge-files-bg: #233538;
+  --cc-scroll: rgba(245, 237, 225, 0.24);
+  --cc-glass: rgba(42, 34, 27, 0.86);
+  --cc-glass-fallback: rgba(30, 24, 19, 0.95);
   --cc-scrim: rgba(6, 6, 7, 0.52);
 }
 
-/*
- * 跟随系统（data-theme="auto"）：浅色系统直接吃 :root 的浅色值，所以这里只补
- * 「系统深色」分支。★ 此块曾只覆盖 8 个变量，badge/glass/scrim/shadow/text-3 等
- * 在深色系统下一直漏成浅色值 —— v1.2.1 token 收口补全为与 [data-theme="dark"]
- * 完全相同的一份（两块必须同步改）。
- */
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] {
+  :root[data-preset="paper"][data-theme="auto"] {
     --cc-bg: #1E1813;
     --cc-surface: #2A221B;
     --cc-surface-2: #352B22;
     --cc-text: #F5EDE1;
     --cc-text-2: #C4B2A0;
-    --cc-text-3: #8E7C6B;
+    --cc-text-3: #AC9784;
     --cc-primary: #7FA8B0;
     --cc-primary-soft: #26363A;
+    --cc-on-primary: #1E1813;
     --cc-accent: #B55448;
     --cc-accent-soft: #3A241F;
-    --cc-warm: #C8A078;
-    --cc-pink: #B98C78;
-    --cc-on-primary: #1E1813;
     --cc-on-accent: #FFF6F3;
     --cc-danger: #F0908A;
+    --cc-warm: #C8A078;
+    --cc-pink: #E0AFA0;
+    --cc-accent-ink: #F09F93;
+    --cc-warm-ink: var(--cc-warm);
+    --cc-danger-ink: var(--cc-danger);
+    --cc-accent-fill: var(--cc-accent);
     --cc-border: rgba(245, 237, 225, 0.10);
     --cc-border-strong: rgba(245, 237, 225, 0.20);
-    --cc-shadow: 0 8px 28px rgba(6, 6, 7, 0.42);
-    --cc-shadow-sm: 0 2px 8px rgba(6, 6, 7, 0.30);
+    --cc-shadow: 0 16px 40px rgba(6, 6, 7, 0.48);
+    --cc-shadow-sm: 0 1px 2px rgba(6, 6, 7, 0.30);
     --cc-badge-text-bg: #3B3025;
     --cc-badge-link-bg: #24363A;
     --cc-badge-code-bg: #3C2521;
     --cc-badge-image-bg: #3B2B24;
     --cc-badge-path-bg: #362E22;
     --cc-badge-number-bg: #33301F;
-    --cc-scroll: rgba(245, 237, 225, 0.20);
-    --cc-glass: rgba(42, 34, 27, 0.72);
-    --cc-glass-fallback: rgba(42, 34, 27, 0.90);
+    --cc-badge-files-bg: #233538;
+    --cc-scroll: rgba(245, 237, 225, 0.24);
+    --cc-glass: rgba(42, 34, 27, 0.86);
+    --cc-glass-fallback: rgba(30, 24, 19, 0.95);
     --cc-scrim: rgba(6, 6, 7, 0.52);
   }
 }
@@ -182,48 +289,74 @@ body {
  *   SWP_FRAMECHANGED / RedrawWindow）证明 —— Win10 19045 上系统模糊层**铺满整个 HWND 矩形**，
  *   Electron 的 setShape(SetWindowRgn) 裁不掉它，圆角外就会露出一圈浅灰白（用户报的
  *   「四边不光滑、有白色突出」）。所以现在关掉系统模糊，改用「窗口 setShape 真圆角 +
- *   页面 88% 半透明」：圆角外是真的没有像素，四边干净。
+ *   页面半透明」：圆角外是真的没有像素，四边干净。
  *   保留 .cc-shell--glass 这个名字是为了将来系统支持圆角模糊时只改这一个地方。
  */
 .cc-shell--glass,
 .cc-shell--glass-fallback {
   background: var(--cc-glass-fallback);
-  box-shadow: inset 0 0 0 1px var(--cc-border), inset 0 0 40px rgba(60, 40, 20, 0.06);
+  box-shadow: inset 0 1px 0 var(--cc-border-strong), inset 0 0 0 1px var(--cc-border);
 }
+
+/* 浅色 Slate 的原始 accent 承载白字仅 4.10:1，实心按钮改用深一档底色。 */
+.bg-accent.text-on-accent { background-color: var(--cc-accent-fill); }
 
 .cc-drag { -webkit-app-region: drag; }
 .cc-no-drag { -webkit-app-region: no-drag; }
 
-/*
- * 全局键盘焦点可见性（P2）。规范：2px 主色描边 + 2px 外移，两个主题都过 AA——
- *   浅色 #446971 on #FEFBF4 = 5.89:1，深色 #7FA8B0 on #1E1813 = 6.80:1（对非文本
- *   UI 只要求 3:1，这里是超额达标）。这是唯一的焦点环定义：按钮、开关、分段选项、
- *   列表行按钮等所有没写 outline-none 的可聚焦元素都吃这一条，组件层不必再各写一份。
- * ★ 故意放在 tokens.css（先于 Tailwind utilities 引入）：带 .outline-none 的文本输入框
- *   与右键菜单容器按各自的设计走（输入框用 focus:border-primary 描边指示焦点，
- *   菜单容器有自己的高亮行），同级特异性下后到的 utilities 赢，全局环不会叠加。
- * 鼠标点击不触发 :focus-visible（Chromium 启发式），只有 Tab / 方向键导航才出现。
- */
+/* 检查器、队列和命令面板共用按钮与键帽。工具类可以覆盖默认内边距及圆角。 */
+.cc-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--cc-control-height);
+  min-height: var(--cc-control-height);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--cc-radius-button);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cc-control:disabled { opacity: 0.55; cursor: not-allowed; }
+.cc-control:enabled:hover { box-shadow: inset 0 0 0 1px var(--cc-border-strong); }
+.cc-swatch {
+  background: conic-gradient(var(--cc-surface) 25%, var(--cc-border) 0 50%, var(--cc-surface) 0 75%, var(--cc-border) 0) 0 0 / 16px 16px;
+}
+.cc-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--cc-border-strong);
+  border-radius: 4px;
+  background: var(--cc-surface);
+  color: var(--cc-text-2);
+  font: 11px/16px var(--cc-font-mono);
+}
+@media (pointer: coarse) {
+  :root, :root[data-density="comfortable"] { --cc-control-height: 44px; }
+}
+
+/* 键盘焦点采用 2px 主色环。输入框自定义描边时可由 utilities 覆盖。 */
 :focus-visible {
   outline: 2px solid var(--cc-primary);
   outline-offset: 2px;
 }
 
-/*
- * 截图 HUD（capture 独立窗口，P4）：面板恒暗，浅色主题的 --cc-primary 压在暗面板上
- * 只有 ~2.86:1，焦点环换成 HUD 自己的强调蓝（capture.tsx 在根节点打 data-hud 标记）。
- * 特异性高于上面的全局规则，无需 !important。
- */
+/* 截图面板使用恒暗背景上的专用焦点色。 */
 :root[data-hud] :focus-visible {
   outline-color: var(--cc-hud-accent);
 }
 
-.cc-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.cc-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 .cc-scroll::-webkit-scrollbar-track { background: transparent; }
 .cc-scroll::-webkit-scrollbar-thumb {
   background: var(--cc-scroll);
   border-radius: 999px;
-  border: 3px solid transparent;
+  border: 1px solid transparent;
   background-clip: content-box;
 }
 
@@ -231,38 +364,30 @@ body {
   from { opacity: 0; transform: translateY(6px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
-.cc-pop { animation: cc-pop 220ms cubic-bezier(0.22, 1.2, 0.36, 1); }
 
 @keyframes cc-fade { from { opacity: 0; } to { opacity: 1; } }
-.cc-fade { animation: cc-fade 160ms ease-out; }
 
-/*
- * 粘贴成功行闪动（P3 动效层 b 项）。
- * 动机：粘贴回传成功后该行会因 touch 跳到列表顶部——一次背景脉冲把「刚才贴的就是
- *   这条」指给用户看，属于操作反馈。走 CSS 类而不是 framer 包装：ClipCard 是 200 行
- *   长列表的逐项组件，性能红线（审计 T-M9）要求卡片层零额外 motion 节点。
- * ★ 只动 background-color（行内有文字，动 opacity 会把内容一起闪掉；位移类属性按
- *   铁律禁动）。整条规则包在 prefers-reduced-motion: no-preference 里——用户要求
- *   减少动效时不闪，卡片保持静止（这也是本文件第一条 reduced-motion 分支）。
- */
+/* 粘贴成功仅强调背景，不移动列表行。 */
 @keyframes cc-flash {
   0% { background-color: transparent; }
   35% { background-color: var(--cc-primary-soft); }
   100% { background-color: transparent; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .cc-pop { animation: cc-pop 220ms cubic-bezier(0.22, 1.2, 0.36, 1); }
+  .cc-fade { animation: cc-fade 160ms ease-out; }
   .cc-flash { animation: cc-flash 400ms ease-out; }
 }
 
 /*
  * highlight.js token → 主题变量（v0.4.0 语法高亮）。
- * 一套规则吃两套主题：颜色全走 --cc-* 变量，深色主题下变量自己会换值，不必写两份。
+ * 两套预设共享一套规则：颜色全走 --cc-* 变量，深色主题下变量自己会换值，不必写两份。
  */
-.cc-hljs .hljs-keyword, .cc-hljs .hljs-selector-tag, .cc-hljs .hljs-literal { color: var(--cc-accent); }
+.cc-hljs .hljs-keyword, .cc-hljs .hljs-selector-tag, .cc-hljs .hljs-literal { color: var(--cc-accent-ink); }
 .cc-hljs .hljs-string, .cc-hljs .hljs-attr { color: var(--cc-primary); }
-.cc-hljs .hljs-comment { color: var(--cc-text-3); font-style: italic; }
-.cc-hljs .hljs-number, .cc-hljs .hljs-symbol { color: var(--cc-warm); }
+.cc-hljs .hljs-comment { color: var(--cc-text-2); font-style: italic; }
+.cc-hljs .hljs-number, .cc-hljs .hljs-symbol { color: var(--cc-warm-ink); }
 .cc-hljs .hljs-title, .cc-hljs .hljs-function, .cc-hljs .hljs-built_in { color: var(--cc-primary); }
 .cc-hljs .hljs-type, .cc-hljs .hljs-variable { color: var(--cc-pink); }
 .cc-hljs .hljs-meta, .cc-hljs .hljs-params { color: var(--cc-text-2); }
-.cc-hljs .hljs-tag, .cc-hljs .hljs-name { color: var(--cc-accent); }
+.cc-hljs .hljs-tag, .cc-hljs .hljs-name { color: var(--cc-accent-ink); }
