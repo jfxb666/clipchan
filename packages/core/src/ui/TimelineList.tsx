@@ -1,49 +1,36 @@
 import { ClipCard } from './ClipCard';
 import type { ListBodyProps } from './listBody';
-import { groupByDay } from './timeline';
+import { groupByDay, type TimelineGroup } from './timeline';
 
-/** 分组标题：粘在滚动容器顶部，滚动时始终知道自己在哪一天。 */
-const GROUP_HEADER_CLASS =
-  'sticky top-0 z-[1] bg-surface/95 px-base py-[6px] text-[11px] font-medium text-ink-2 backdrop-blur';
-
-/**
- * 时间轴布局：按天分组，每组一个 sticky 标题 + 组内卡片。
- *
- * ★ 只改排列方式，卡片仍然是同一个 ClipCard —— 三个视图共用一套交互与视觉。
- */
-export function TimelineList({
-  items,
+/** 时间轴和来源分组只在分组规则、卡片是否重复标注来源上不同。 */
+export function GroupedClipList({
+  groups,
+  showSource,
   selectedIds,
-  term,
-  onSelect,
-  onPaste,
-  onTogglePin,
-  onHover,
-  onOptimize,
-  onContextMenu,
-  onDragStart,
-}: ListBodyProps) {
-  const groups = groupByDay(items);
-
+  ...cardProps
+}: Omit<ListBodyProps, 'items'> & { groups: TimelineGroup[]; showSource: boolean }) {
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col gap-[10px]">
       {groups.map((group) => (
-        <section key={group.key}>
-          <h3 className={GROUP_HEADER_CLASS}>{group.label}</h3>
-          <div className="flex flex-col gap-tight pt-tight">
+        <section key={group.key} className="min-w-0">
+          <h3
+            className="sticky top-0 z-[1] flex h-8 items-center gap-tight rounded-[10px] bg-bg px-tight text-[12px] font-semibold text-ink-2 backdrop-blur-md"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--cc-bg) 86%, transparent)' }}
+          >
+            <span className="truncate" title={group.label}>{group.label}</span>
+            <span className="shrink-0 rounded-full bg-surface-2 px-tight text-[11px] font-medium leading-[18px] tabular-nums text-ink-3">
+              {group.items.length} 条
+            </span>
+            <span aria-hidden className="h-px flex-1 bg-line" />
+          </h3>
+          <div className="flex flex-col gap-[10px] pt-tight">
             {group.items.map((item) => (
               <ClipCard
                 key={item.id}
                 item={item}
+                showSource={showSource}
                 selected={selectedIds.includes(item.id)}
-                term={term}
-                onSelect={onSelect}
-                onPaste={onPaste}
-                onTogglePin={onTogglePin}
-                onHover={onHover}
-                onOptimize={onOptimize}
-                onContextMenu={onContextMenu}
-                onDragStart={onDragStart}
+                {...cardProps}
               />
             ))}
           </div>
@@ -51,4 +38,8 @@ export function TimelineList({
       ))}
     </div>
   );
+}
+
+export function TimelineList({ items, ...props }: ListBodyProps) {
+  return <GroupedClipList groups={groupByDay(items)} showSource {...props} />;
 }

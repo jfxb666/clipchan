@@ -5,6 +5,58 @@
 
 import type { ClipItemDTO } from '../types';
 
+const PREVIEW_LINE_LIMIT = 300;
+
+/** 只收集可见行，计数时不为超长代码的其余每行创建字符串。末尾换行保留空行。 */
+export function splitCodeLines(text: string, maxLines = PREVIEW_LINE_LIMIT) {
+  const limit = Number.isFinite(maxLines) ? Math.max(0, Math.floor(maxLines)) : PREVIEW_LINE_LIMIT;
+  const lines: string[] = [];
+  let totalLines = 0;
+  if (text.length > 0) {
+    let start = 0;
+    const separator = /\r\n?|\n/g;
+    let match: RegExpExecArray | null;
+    while ((match = separator.exec(text)) !== null) {
+      if (totalLines < limit) lines.push(text.slice(start, match.index));
+      totalLines++;
+      start = separator.lastIndex;
+    }
+    if (totalLines < limit) lines.push(text.slice(start));
+    totalLines++;
+  }
+  return { lines, totalLines, truncated: totalLines > lines.length };
+}
+
+/** 取到原文后传入实际展示的文本。摘要计数不能冒充原文长度，图片和文件不数字符。 */
+export function inspectorMetaLabel(item: ClipItemDTO | null | undefined, text?: string): string {
+  if (!item) return '';
+  const size = item.sizeLabel?.trim();
+  if (item.kind === 'image') {
+    const { width = 0, height = 0 } = item;
+    const dimensions = width > 0 && height > 0 && Number.isSafeInteger(width) && Number.isSafeInteger(height)
+      ? width + ' × ' + height
+      : '';
+    return [dimensions, size].filter(Boolean).join(' · ') || '图片';
+  }
+  if (item.kind === 'files') {
+    const count = item.fileCount;
+    const label = count !== undefined && Number.isSafeInteger(count) && count >= 0 ? count + ' 个文件' : '文件';
+    return [label, size].filter(Boolean).join(' · ');
+  }
+  // 按 Unicode 码点计数，避免将代理对（如 emoji）算成两个字。
+  let length = 0;
+  for (const _char of text ?? item.preview) length++;
+  return (text === undefined && item.truncated ? '摘要 ' : '') + length + ' 字';
+}
+
+/** 桌面端的图片协议与移动端的内联图片。链接缓存里的外部地址不得当作图片加载。 */
+export function localImageUrl(url?: string): string | undefined {
+  const value = url?.trim();
+  return value && /^(?:clipchan(?:-img)?:\/\/(?:image|thumb)\/|data:image\/|blob:)/i.test(value)
+    ? value
+    : undefined;
+}
+
 export type ViewerKind = 'image' | 'text' | 'none';
 
 export interface ViewerSource {

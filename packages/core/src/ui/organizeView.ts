@@ -191,6 +191,11 @@ export function activeQuickKind(kind: KindFilter) {
   return kind === 'text' || kind === 'path' || kind === 'number' ? 'text-group' : kind;
 }
 
+/** 内容类型留给分段栏显示，侧栏仅区分历史与收藏两个列表入口。 */
+export function activeCompactKind(kind: KindFilter): 'all' | 'favorite' {
+  return kind === 'favorite' ? 'favorite' : 'all';
+}
+
 export function quickFilterOptions(kind: KindFilter) {
   const active = activeQuickKind(kind);
   return QUICK_FILTER_KINDS.map((option) => ({ ...option, active: option.key === active }));

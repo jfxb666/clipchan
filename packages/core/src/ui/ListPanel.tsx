@@ -7,6 +7,7 @@ import type { ListBodyProps } from './listBody';
 import { MasonryList } from './MasonryList';
 import { SourceGroupList } from './SourceGroupList';
 import { TimelineList } from './TimelineList';
+import { cn } from './util';
 
 /** 触底阈值：滚动位置距底小于该值时拉下一页（spec §6.3 / §8.1）。 */
 export const LOAD_MORE_THRESHOLD_PX = 200;
@@ -20,16 +21,18 @@ export const LIST_SKELETON_ROWS = 4;
  */
 function ListSkeleton() {
   return (
-    <div className="flex flex-col gap-tight" aria-hidden>
+    <div className="flex flex-col gap-[10px]" role="status">
+      <span className="sr-only">正在读取记录…</span>
       {Array.from({ length: LIST_SKELETON_ROWS }, (_, index) => (
         <div
           key={index}
-          className="flex animate-pulse items-start gap-snug rounded-card border border-line bg-surface p-snug"
+          aria-hidden
+          className="flex items-start gap-tight rounded-[16px] border border-line bg-surface px-snug py-[10px] shadow-card"
         >
-          <div className="h-4 w-8 shrink-0 rounded-[4px] bg-surface-2" />
-          <div className="min-w-0 flex-1">
-            <div className="h-3 w-3/4 rounded-[4px] bg-surface-2" />
-            <div className="mt-tight h-3 w-1/3 rounded-[4px] bg-surface-2" />
+          <div className="h-7 w-7 shrink-0 rounded-[8px] bg-surface-2" />
+          <div className="min-w-0 flex-1 py-micro motion-safe:animate-pulse">
+            <div className={cn('h-3 rounded-full bg-surface-2', index % 2 ? 'w-3/5' : 'w-4/5')} />
+            <div className="mt-snug h-[10px] w-1/3 rounded-full bg-surface-2" />
           </div>
         </div>
       ))}
@@ -38,7 +41,7 @@ function ListSkeleton() {
 }
 
 /**
- * 卡片列表（spec §6.3）：8px 间距，滚到底自动拉下一页。
+ * 卡片列表（spec §6.3）：10px 间距，滚到底自动拉下一页。
  * 长列表靠每张卡片的 content-visibility 裁剪，不用虚拟滚动库。
  *
  * v0.4.0：list 视图内部多了三种排列方式（时间轴 / 瀑布流 / 按来源分组）。
@@ -127,86 +130,107 @@ export function ListPanel({
 
   return (
     <div
-      ref={scrollRef}
-      role="region"
-      aria-label="剪贴板历史列表"
-      tabIndex={-1}
-      className="cc-scroll min-h-0 flex-1 scroll-py-micro overflow-y-auto px-base py-tight focus-visible:outline-offset-[-2px]"
-      onScroll={(event) => {
-        if (searchPending || searchError !== null) return;
-        const el = event.currentTarget;
-        const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (distanceToBottom < LOAD_MORE_THRESHOLD_PX) onLoadMore();
-      }}
-    >
-      {searchError !== null ? (
-        <div
-          role="alert"
-          className="flex flex-col items-center justify-center gap-snug px-base py-comfortable text-center"
-        >
-          <p className="text-[12px] text-danger">{searchError || '未能刷新结果'}</p>
-          {onRetrySearch ? (
-            <button
-              type="button"
-              onClick={onRetrySearch}
-              className="rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
-            >
-              重试
-            </button>
-          ) : null}
-        </div>
-      ) : showSkeleton ? (
-        <ListSkeleton />
-      ) : items.length === 0 ? (
-        <EmptyState
-          kind={kind}
-          q={q}
-          hasOrgFilter={hasOrgFilter}
-          onClearFilters={onClearFilters}
-          showFirstRun={shouldShowFirstRun(kind, q, hasAnyItems, hasOrgFilter)}
-        />
-      ) : (
-        <>
-          {searchPending ? (
-            <p role="status" className="pb-tight text-center text-[11px] text-ink-3">
-              正在搜索…
-            </p>
-          ) : null}
-          <div
-            aria-busy={searchPending || undefined}
-            className={searchPending ? 'pointer-events-none opacity-60 transition-opacity' : undefined}
-          >
-            {layout === 'timeline' ? (
-              <TimelineList {...bodyProps} />
-            ) : layout === 'masonry' ? (
-              <MasonryList {...bodyProps} />
-            ) : layout === 'source' ? (
-              <SourceGroupList {...bodyProps} />
-            ) : (
-              <div className="flex flex-col gap-tight">
-                {items.map((item) => (
-                  <ClipCard
-                    key={item.id}
-                    item={item}
-                    selected={selectedIds.includes(item.id)}
-                    term={q}
-                    onSelect={onSelect}
-                    onPaste={onPaste}
-                    onTogglePin={onTogglePin}
-                    onHover={onHover}
-                    onOptimize={onOptimize}
-                    onContextMenu={onContextMenu}
-                    onDragStart={onDragStart}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-          {loading && !searchPending ? (
-            <p className="py-snug text-center text-[11px] text-ink-3">正在加载更多…</p>
-          ) : null}
-        </>
+      className={cn(
+        'relative flex min-h-0 min-w-0 flex-1 flex-col',
+        layout === 'masonry' && '[container-type:size]',
       )}
+    >
+      <div
+        ref={scrollRef}
+        role="region"
+        aria-label="剪贴板历史列表"
+        tabIndex={-1}
+        className={cn(
+          'cc-scroll min-h-0 min-w-0 flex-1 scroll-pb-5 overflow-y-auto px-base pb-5 pt-[10px] focus-visible:outline-offset-[-2px]',
+          // 顶部内边距 10px + 吸顶标题 32px + 卡片上方 8px，向上跳选时不被遮住。
+          layout === 'timeline' || layout === 'source' ? 'scroll-pt-[50px]' : 'scroll-pt-tight',
+        )}
+        onScroll={(event) => {
+          if (searchPending || searchError !== null) return;
+          const el = event.currentTarget;
+          const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distanceToBottom < LOAD_MORE_THRESHOLD_PX) onLoadMore();
+        }}
+      >
+        {searchError !== null ? (
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center gap-snug px-base py-comfortable text-center"
+          >
+            <p className="text-[12px] text-danger">{searchError || '未能刷新结果'}</p>
+            {onRetrySearch ? (
+              <button
+                type="button"
+                onClick={onRetrySearch}
+                className="rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+              >
+                重试
+              </button>
+            ) : null}
+          </div>
+        ) : showSkeleton ? (
+          <ListSkeleton />
+        ) : items.length === 0 ? (
+          <EmptyState
+            kind={kind}
+            q={q}
+            hasOrgFilter={hasOrgFilter}
+            onClearFilters={onClearFilters}
+            showFirstRun={shouldShowFirstRun(kind, q, hasAnyItems, hasOrgFilter)}
+          />
+        ) : (
+          <>
+            {searchPending ? (
+              <p role="status" className="pb-tight text-center text-[11px] text-ink-3">
+                正在搜索…
+              </p>
+            ) : null}
+            <div
+              ref={(element) => {
+                // 等待新结果时，键盘也不能触发旧行里仍聚焦的操作按钮。
+                if (element) element.inert = searchPending;
+              }}
+              aria-busy={searchPending || undefined}
+              className={searchPending ? 'pointer-events-none opacity-60 motion-safe:transition-opacity' : undefined}
+            >
+              {layout === 'timeline' ? (
+                <TimelineList {...bodyProps} />
+              ) : layout === 'masonry' ? (
+                <MasonryList {...bodyProps} />
+              ) : layout === 'source' ? (
+                <SourceGroupList {...bodyProps} />
+              ) : (
+                <div className="flex flex-col gap-[10px]">
+                  {items.map((item) => (
+                    <ClipCard
+                      key={item.id}
+                      item={item}
+                      selected={selectedIds.includes(item.id)}
+                      term={q}
+                      onSelect={onSelect}
+                      onPaste={onPaste}
+                      onTogglePin={onTogglePin}
+                      onHover={onHover}
+                      onOptimize={onOptimize}
+                      onContextMenu={onContextMenu}
+                      onDragStart={onDragStart}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            {loading && !searchPending ? (
+              <p className="py-snug text-center text-[11px] text-ink-3">正在加载更多…</p>
+            ) : null}
+          </>
+        )}
+      </div>
+      {/* 渐隐与底部留白、键盘滚动留白等高，不遮住末张卡片和滚动条。 */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute bottom-0 left-0 right-[8px] h-5"
+        style={{ background: 'linear-gradient(to bottom, transparent, var(--cc-bg))' }}
+      />
     </div>
   );
 }

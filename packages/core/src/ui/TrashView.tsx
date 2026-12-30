@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { ImageIcon, RotateCcw, Trash2 } from 'lucide-react';
 import type { ClipItemDTO } from '../types';
 import { TypeBadge } from './TypeBadge';
-import { EmptyState } from './EmptyState';
 import { LOAD_MORE_THRESHOLD_PX } from './ListPanel';
 import {
   EMPTY_TRASH_CONFIRM_TTL_MS,
@@ -35,6 +34,16 @@ export interface TrashViewProps {
   onEmptyTrash: () => void;
 }
 
+const CARD_CLASS =
+  'rounded-[16px] border border-line bg-surface p-base shadow-card';
+
+function dangerButton(pending: boolean) {
+  return cn(
+    'inline-flex min-h-8 shrink-0 items-center justify-center gap-micro rounded-full px-[10px] text-[12px] font-medium',
+    pending ? 'bg-accent text-on-accent' : 'bg-accent-soft text-danger hover:bg-accent hover:text-on-accent',
+  );
+}
+
 /** 单条回收站卡片。 */
 function TrashCard({
   item,
@@ -48,61 +57,53 @@ function TrashCard({
   onPurge: (id: string) => void;
 }) {
   return (
-    <div className="flex items-start gap-snug rounded-card border border-line bg-surface p-snug shadow-card">
-      <TypeBadge kind={item.kind} className="mt-[2px]" />
-
-      {item.kind === 'image' ? (
-        <div className="h-16 w-16 shrink-0 overflow-hidden rounded-button bg-surface-2">
-          {item.thumbUrl ? (
-            <img src={item.thumbUrl} alt="" className="h-16 w-16 object-cover" />
-          ) : (
-            <div className="flex h-16 w-16 items-center justify-center text-ink-3">
+    <div className={cn(CARD_CLASS, 'flex flex-wrap items-start gap-snug', pending && 'border-danger')}>
+      <div className="flex min-w-0 flex-[1_1_230px] items-start gap-snug">
+        {item.kind === 'image' ? (
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-button bg-surface-2 text-ink-3">
+            {item.thumbUrl ? (
+              <img src={item.thumbUrl} alt="" className="h-16 w-16 object-cover" />
+            ) : (
               <ImageIcon size={20} aria-hidden />
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            'line-clamp-2 break-all text-[13px] leading-[1.6] text-ink',
-            item.kind === 'code' && 'font-mono text-[12px]',
-          )}
-        >
-          {item.preview}
-        </p>
-        <div className="mt-tight flex items-center gap-tight text-[11px] text-ink-3">
-          <span>{deletedAtText(item)}</span>
-          {item.sizeLabel ? <span>· {item.sizeLabel}</span> : null}
-          {item.sourceApp ? <span>· {item.sourceApp}</span> : null}
+            )}
+          </div>
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-tight gap-y-micro text-[12px] tabular-nums text-ink-3">
+            <TypeBadge kind={item.kind} />
+            <span>{deletedAtText(item)}</span>
+            {item.sizeLabel ? <span className="truncate">· {item.sizeLabel}</span> : null}
+            {item.sourceApp ? <span className="truncate">· {item.sourceApp}</span> : null}
+          </div>
+          <p
+            className={cn(
+              'mt-tight line-clamp-2 select-text text-[14px] leading-[1.65] text-ink [overflow-wrap:anywhere]',
+              item.kind === 'code' && 'font-mono text-[13px]',
+            )}
+          >
+            {item.preview}
+          </p>
+          {pending ? <p role="alert" className="mt-micro text-[12px] text-danger">永久删除后无法恢复</p> : null}
         </div>
       </div>
 
-      {/* mt-[2px] 与 TypeBadge 的 mt-[2px] 同拍（同 ClipCard：动作按钮顶边对齐徽章顶边）。 */}
-      <div className="mt-[2px] flex shrink-0 items-center gap-[4px]">
-        {/* py-[4px]：与设置页小按钮的标准拍子（px-snug py-[4px] text-[11px]）对齐。 */}
+      <div className="ml-auto flex flex-wrap items-center gap-[6px]">
         <button
           type="button"
           title="恢复到列表"
           onClick={() => onRestore(item.id)}
-          className="flex items-center gap-[3px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+          className="inline-flex min-h-8 items-center gap-micro rounded-full bg-primary-soft px-[10px] text-[12px] font-medium text-primary hover:bg-primary hover:text-on-primary"
         >
-          <RotateCcw size={11} aria-hidden />
+          <RotateCcw size={14} aria-hidden />
           恢复
         </button>
         <button
           type="button"
-          title={pending ? '再点一次就真的删掉，不可恢复' : '永久删除（连图片文件一起删）'}
+          title={pending ? '再次点击将永久删除，无法恢复' : '永久删除（连图片文件一起删）'}
           onClick={() => onPurge(item.id)}
-          className={cn(
-            'flex items-center gap-[3px] rounded-button border px-snug py-[4px] text-[11px]',
-            pending
-              ? 'border-accent bg-accent text-on-accent'
-              : 'border-line text-ink-2 hover:bg-surface-2 hover:text-accent',
-          )}
+          className={dangerButton(pending)}
         >
-          <Trash2 size={11} aria-hidden />
+          <Trash2 size={14} aria-hidden />
           {purgeLabel(pending)}
         </button>
       </div>
@@ -120,7 +121,7 @@ export function TrashView({
   onEmptyTrash,
 }: TrashViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  /** 待确认的两类破坏性操作：'empty' = 清空全部，否则是被点了第一次的条目 id。 */
+  /** 清空和单条删除不能同时处于待确认状态。 */
   const [pendingEmpty, setPendingEmpty] = useState(false);
   const [pendingPurge, setPendingPurge] = useState<string | null>(null);
 
@@ -145,15 +146,15 @@ export function TrashView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-tight border-b border-line px-base py-snug">
-        <Trash2 size={14} className="text-ink-3" aria-hidden />
-        <span className="text-[12px] font-semibold text-ink">{trashTitle(total)}</span>
-        <span className="text-[11px] text-ink-3">· 删掉的记录会先留在这里</span>
-        <div className="flex-1" />
+      <div className="flex shrink-0 flex-wrap items-center gap-tight px-base py-snug min-[860px]:px-comfortable">
+        <h2 className="text-[22px] font-semibold tabular-nums text-ink">{trashTitle(total)}</h2>
+        {pendingEmpty ? <span role="alert" className="text-[12px] text-danger">清空后全部记录将永久删除</span> : null}
         {shouldShowEmptyTrash(total) ? (
           <button
             type="button"
+            title="清空回收站后无法恢复"
             onClick={() => {
+              setPendingPurge(null);
               if (pendingEmpty) {
                 setPendingEmpty(false);
                 onEmptyTrash();
@@ -161,14 +162,9 @@ export function TrashView({
                 setPendingEmpty(true);
               }
             }}
-            className={cn(
-              'flex shrink-0 items-center gap-[4px] rounded-button border px-snug py-[4px] text-[11px]',
-              pendingEmpty
-                ? 'border-accent bg-accent text-on-accent'
-                : 'border-line text-ink-2 hover:bg-surface-2',
-            )}
+            className={cn(dangerButton(pendingEmpty), 'ml-auto')}
           >
-            <Trash2 size={12} aria-hidden />
+            <Trash2 size={14} aria-hidden />
             {emptyTrashLabel(pendingEmpty)}
           </button>
         ) : null}
@@ -176,7 +172,7 @@ export function TrashView({
 
       <div
         ref={scrollRef}
-        className="cc-scroll flex-1 overflow-y-auto px-base py-snug"
+        className="cc-scroll min-h-0 flex-1 overflow-y-auto px-base pb-base pt-micro min-[860px]:px-comfortable"
         onScroll={(event) => {
           const el = event.currentTarget;
           const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -184,26 +180,25 @@ export function TrashView({
         }}
       >
         {isTrashEmpty(items.length, loading) ? (
-          // 视觉复用 EmptyState；它的话术按 KindFilter 取、答不了"我刚删的东西呢"，
-          // 所以下面补一句回收站自己的说明（见 EMPTY_TRASH_HINT 的注释）。
-          <div className="flex h-full flex-col">
-            <div className="min-h-0 flex-1">
-              <EmptyState kind="all" />
-            </div>
-            <p className="pb-base text-center text-[12px] leading-[1.7] text-ink-3">{EMPTY_TRASH_HINT}</p>
+          <div className={cn(CARD_CLASS, 'flex flex-col items-center gap-tight text-center')}>
+            <Trash2 size={20} aria-hidden className="text-ink-3" />
+            <h3 className="text-[14px] font-semibold text-ink">回收站是空的</h3>
+            <p className="text-[13px] leading-[1.7] text-ink-2">{EMPTY_TRASH_HINT}</p>
           </div>
         ) : (
-          <div className="flex flex-col gap-tight">
+          <div className="flex flex-col gap-snug">
             {items.map((item) => (
               <TrashCard
                 key={item.id}
                 item={item}
                 pending={pendingPurge === item.id}
                 onRestore={(id) => {
+                  setPendingEmpty(false);
                   setPendingPurge(null);
                   onRestore(id);
                 }}
                 onPurge={(id) => {
+                  setPendingEmpty(false);
                   if (pendingPurge === id) {
                     setPendingPurge(null);
                     onPurge(id);
@@ -214,7 +209,7 @@ export function TrashView({
               />
             ))}
             {loading ? (
-              <p className="py-snug text-center text-[11px] text-ink-3">正在加载更多…</p>
+              <p role="status" className="py-snug text-center text-[12px] text-ink-3">正在加载更多…</p>
             ) : null}
           </div>
         )}

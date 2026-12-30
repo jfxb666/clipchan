@@ -5,54 +5,53 @@ import type { Kind, KindFilter } from '../types';
  * 七类徽章，路径 / 数字都归入文本筛选，文件单独筛选。
  */
 
-/** 徽章上除了文字还要挂的小图标；没有则为 null。 */
-export type BadgeIcon = 'folder' | 'hash' | null;
+/** 图标由 TypeBadge 渲染，类别数据不依赖 React。 */
+export type BadgeIcon = 'type' | 'link' | 'code' | 'folder' | 'hash' | 'image' | 'files';
 
 export interface Badge {
-  /** 徽章上的字面量，逐字对齐 spec §6.4。 */
+  /** 完整类别名，供读屏与悬停提示使用。 */
   label: string;
   /** Tailwind 类：底色取 badge-*-bg 令牌，前景取语义色令牌。 */
   className: string;
-  /** path → 文件夹图标；number → 井号图标；其余无。 */
   icon: BadgeIcon;
 }
 
-/** 文件和路径共用同一底色与图形，用 File / T 区分。 */
+/** 文件和路径共用底色，分别使用文件和文件夹图标。 */
 const BADGES: Record<Kind, Badge> = {
   text: {
-    label: 'T',
+    label: '文本',
     className: 'bg-badge-text text-ink-2',
-    icon: null,
+    icon: 'type',
   },
   link: {
-    label: 'Link',
+    label: '链接',
     className: 'bg-badge-link text-primary',
-    icon: null,
+    icon: 'link',
   },
   code: {
-    label: '</>',
-    className: 'bg-badge-code text-ink-2 font-mono',
-    icon: null,
+    label: '代码',
+    className: 'bg-badge-code text-ink-2',
+    icon: 'code',
   },
   path: {
-    label: 'T',
+    label: '路径',
     className: 'bg-badge-path text-ink-2',
     icon: 'folder',
   },
   number: {
-    label: 'T',
+    label: '数字',
     className: 'bg-badge-number text-ink-2',
     icon: 'hash',
   },
   image: {
-    label: 'Img',
+    label: '图片',
     className: 'bg-badge-image text-ink-2',
-    icon: null,
+    icon: 'image',
   },
   files: {
-    label: 'File',
+    label: '文件',
     className: 'bg-badge-path text-ink-2',
-    icon: 'folder',
+    icon: 'files',
   },
 };
 

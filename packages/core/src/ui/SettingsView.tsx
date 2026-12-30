@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { motion } from 'framer-motion';
 import { Download, FolderOpen, Ghost, Search, Upload, X } from 'lucide-react';
 import type {
   AiError,
@@ -18,9 +19,11 @@ import type {
 } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import { cn, formatClock, formatRemaining } from './util';
-import { SETTINGS_SECTIONS, URL_PREVIEW_LABEL, matchSettingsGroups, type SettingsSection } from './searchHints';
+import { SETTINGS_GROUPS, SETTINGS_SECTIONS, URL_PREVIEW_LABEL, matchSettingsGroups, type SettingsSection } from './searchHints';
 import { autoStartClick, autoStartSettle, initialAutoStartToggle } from './autoStartToggle';
-import { HotkeyRecorder } from './HotkeyRecorder';
+import { useRespectReducedMotion } from './motion';
+import { HotkeyRecorder, type HotkeyRecorderProps } from './HotkeyRecorder';
+import { acceleratorLabel } from './settingsHotkey';
 import { AiProviderForm } from './AiProviderFormCard';
 import { aiErrorMessage, protocolLabel } from './aiProviderForm';
 import {
@@ -73,7 +76,7 @@ export const MERGE_SEPARATOR_PRESETS: readonly string[] = ['\r\n', ', ', ' '];
 export const GHOST_MAX_MINUTES = 720;
 export const GHOST_PRESETS = [5, 10, 30, 60] as const;
 /** 底部展示的版本号。 */
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '2.1.0-cplus';
 
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: 'auto', label: '跟随系统' },
@@ -82,12 +85,30 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
 ];
 
 const INDEX_BUTTON =
-  'min-h-[32px] shrink-0 rounded-button border px-tight text-[12px] transition-colors';
+  'relative min-h-8 shrink-0 rounded-full px-[10px] text-[12px] font-medium transition-colors motion-reduce:transition-none';
+// 索引与正文各自滚动，使用同一滚动条宽度和留槽规则，避免内容增减时右缘跳动。
+const SETTINGS_INSET = 'cc-scroll px-base [scrollbar-gutter:stable] min-[860px]:px-comfortable';
+const FIRST_GROUP = SETTINGS_GROUPS[0]?.title ?? null;
+
+/** 索引和各分段独立滑动，减弱动效时仅切换选中底色。 */
+function SelectionPill({ id }: { id: string }) {
+  const reduced = useRespectReducedMotion();
+  return (
+    <motion.span
+      aria-hidden
+      initial={false}
+      layoutId={reduced ? undefined : id}
+      transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+      className="pointer-events-none absolute inset-0 rounded-full bg-surface shadow-card ring-1 ring-line"
+    />
+  );
+}
 
 function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; children: ReactNode }) {
   const [query, setQuery] = useState('');
-  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(FIRST_GROUP);
   const search = useRef<HTMLInputElement>(null);
+  const groupSlider = useId();
   const groups = matchSettingsGroups(query);
   const searching = query.trim() !== '';
   const sections = searching
@@ -97,7 +118,7 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
   function changeQuery(value: string) {
     cancelClear();
     setQuery(value);
-    setSelectedGroup(null);
+    setSelectedGroup(value.trim() ? null : FIRST_GROUP);
   }
 
   function clearSearch() {
@@ -114,7 +135,7 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === 'Escape' && query !== '') {
@@ -129,10 +150,16 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
       }}
     >
       {/* 索引独立于正文滚动区，跳转时不遮挡标题，搜索也不会卸载编辑中的表单。 */}
-      <nav aria-label="设置索引" className="shrink-0 border-b border-line bg-surface px-base pb-micro pt-tight">
-        <div className="flex items-center gap-tight px-micro pb-micro">
-          <label className="flex min-h-[32px] min-w-0 flex-1 items-center gap-tight rounded-input border border-line bg-surface-2 px-tight focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
-            <Search size={14} aria-hidden className="shrink-0 text-ink-2" />
+      <nav
+        aria-label="设置索引"
+        className={cn(
+          SETTINGS_INSET,
+          'sticky top-0 z-10 shrink-0 overflow-hidden border-b border-line bg-[color:var(--cc-glass-fallback,var(--cc-surface))] pb-tight pt-snug backdrop-blur-xl',
+        )}
+      >
+        <div className="mx-auto flex max-w-[840px] flex-wrap items-center gap-tight">
+          <label className="flex min-h-9 min-w-0 flex-[1_1_150px] items-center gap-tight rounded-full border border-line bg-surface px-snug shadow-card focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
+            <Search size={16} aria-hidden className="shrink-0 text-ink-2" />
             <input
               ref={search}
               value={query}
@@ -144,17 +171,17 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
             />
           </label>
-          <span role="status" className="shrink-0 text-[12px] text-ink-2">
+          <span role="status" className="shrink-0 text-[12px] tabular-nums text-ink-2 empty:hidden">
             {searching ? (sections.length ? '匹配 ' + sections.length + ' 个区块' : '未找到设置') : null}
           </span>
           {query !== '' ? (
-            <button type="button" className={cn(INDEX_BUTTON, 'border-line text-ink-2 hover:bg-surface-2')} onClick={clearSearch}>
+            <button type="button" className={cn(INDEX_BUTTON, 'bg-surface-2 text-ink-2 hover:text-ink')} onClick={clearSearch}>
               清除搜索
             </button>
           ) : null}
         </div>
         {!searching ? (
-          <div className="cc-scroll flex gap-micro overflow-x-auto p-micro">
+          <motion.div layoutScroll className="cc-scroll mx-auto mt-tight flex max-w-[840px] gap-[2px] overflow-x-auto rounded-full bg-surface-2 p-micro">
             {groups.map((group) => (
               <button
                 key={group.title}
@@ -162,28 +189,28 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
                 aria-pressed={selectedGroup === group.title}
                 className={cn(
                   INDEX_BUTTON,
-                  selectedGroup === group.title
-                    ? 'border-primary bg-primary-soft font-semibold text-ink'
-                    : 'border-transparent text-ink-2 hover:bg-surface-2',
+                  'grow',
+                  selectedGroup === group.title ? 'font-semibold text-ink' : 'text-ink-2 hover:text-ink',
                 )}
                 onClick={() => {
                   cancelClear();
                   setSelectedGroup(selectedGroup === group.title ? null : group.title);
                 }}
               >
-                {group.title}
+                {selectedGroup === group.title ? <SelectionPill id={groupSlider} /> : null}
+                <span className="relative whitespace-nowrap">{group.title}</span>
               </button>
             ))}
-          </div>
+          </motion.div>
         ) : null}
         {sections.length > 0 ? (
-          <div className="cc-scroll flex gap-tight overflow-x-auto p-micro">
+          <div className="cc-scroll mx-auto mt-micro flex max-w-[840px] gap-micro overflow-x-auto p-micro">
             {sections.map((section) => (
               <button
                 type="button"
                 key={section.id}
                 aria-controls={section.id}
-                className={cn(INDEX_BUTTON, 'border-line bg-surface-2 text-ink hover:border-primary')}
+                className="min-h-7 shrink-0 rounded-button px-tight text-[12px] text-ink-2 underline-offset-4 hover:text-primary hover:underline focus-visible:text-primary active:bg-primary-soft active:text-primary motion-safe:transition-colors"
                 onClick={() => jumpTo(section.id)}
               >
                 {section.title}
@@ -192,30 +219,57 @@ function SettingsLayout({ cancelClear, children }: { cancelClear: () => void; ch
           </div>
         ) : null}
       </nav>
-      <div className="cc-scroll min-h-0 flex-1 overflow-y-auto pb-base">{children}</div>
+      <motion.div layoutScroll className={cn(SETTINGS_INSET, 'min-h-0 flex-1 overflow-y-auto pb-comfortable pt-base')}>
+        {/* 录制器用等宽字体，收掉加号两侧的空格，保留原始快捷键值。 */}
+        <div className="mx-auto max-w-[840px] space-y-6 [&_kbd]:whitespace-nowrap [&_kbd]:[word-spacing:-1ch] [&_kbd+button]:w-[52px]">{children}</div>
+      </motion.div>
+    </div>
+  );
+}
+
+const HOTKEY_CAP = 'rounded-input border border-line bg-surface-2 px-snug py-[3px] font-mono text-[11px] text-ink-2';
+
+function SettingsHotkey(props: HotkeyRecorderProps) {
+  const label = acceleratorLabel(props.value) || acceleratorLabel(props.defaultValue);
+  if (!label.endsWith('`')) return <HotkeyRecorder {...props} />;
+
+  // 录制器把组合键输出为单个文本节点。仅在它显示键帽时拆出反引号，录制中同步隐藏。
+  return (
+    <div className="flex items-center gap-tight [&>div>kbd]:hidden">
+      <kbd className={cn(HOTKEY_CAP, 'hidden [&:has(+div>kbd)]:block')}>
+        {label.slice(0, -1)}
+        <span className="relative top-micro text-[12px] font-semibold leading-none">`</span>
+      </kbd>
+      <HotkeyRecorder {...props} />
     </div>
   );
 }
 
 function Section({ section, children }: { section: SettingsSection; children: ReactNode }) {
   return (
-    <section className="border-b border-line px-comfortable py-base last:border-b-0">
-      <h3 id={section.id} tabIndex={-1} className="mb-snug scroll-mt-base rounded-[4px] text-[13px] font-semibold text-ink">
+    <section aria-labelledby={section.id}>
+      <h3 id={section.id} tabIndex={-1} className="mb-tight scroll-mt-base rounded-button px-micro text-[15px] font-semibold text-ink">
         {section.title}
       </h3>
-      <div className="flex flex-col gap-snug">{children}</div>
+      <div className="divide-y divide-line rounded-[16px] border border-line bg-surface px-base shadow-card [&>*]:py-snug">
+        {children}
+      </div>
     </section>
   );
 }
 
 function Row({ label, hint, children }: { label: string; hint?: string; children?: ReactNode }) {
   return (
-    <div className="flex items-center gap-snug">
-      <div className="min-w-0 flex-1">
-        <p className="text-[12px] text-ink">{label}</p>
-        {hint ? <p className="mt-[2px] text-[11px] leading-[1.6] text-ink-3">{hint}</p> : null}
+    <div className="flex flex-wrap items-center gap-x-base gap-y-tight">
+      <div className="min-w-0 flex-[1_1_150px] [overflow-wrap:anywhere]">
+        <p className="text-[14px] font-medium text-ink">{label}</p>
+        {hint ? <p className="mt-[3px] text-[12px] leading-[1.6] tabular-nums text-ink-3">{hint}</p> : null}
       </div>
-      {children}
+      {children ? (
+        <div className="flex max-w-full flex-wrap items-center gap-tight tabular-nums has-[kbd]:ml-auto [&>div]:max-w-full [&>div]:flex-wrap">
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -229,8 +283,9 @@ function Segmented<T extends string | number>({
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
 }) {
+  const slider = useId();
   return (
-    <div className="flex shrink-0 items-center gap-[2px] rounded-button border border-line bg-surface-2 p-[2px]">
+    <div className="flex max-w-full flex-wrap items-center gap-[2px] rounded-[16px] bg-surface-2 p-[3px]">
       {options.map((option) => (
         <button
           key={String(option.value)}
@@ -238,13 +293,12 @@ function Segmented<T extends string | number>({
           aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
           className={cn(
-            'min-h-[24px] rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
-            option.value === value
-              ? 'bg-surface text-ink shadow-card'
-              : 'text-ink-2 hover:text-ink',
+            'relative min-h-7 rounded-full px-[10px] text-[12px] font-medium transition-colors motion-reduce:transition-none',
+            option.value === value ? 'text-primary' : 'text-ink-2 hover:text-ink',
           )}
         >
-          {option.label}
+          {option.value === value ? <SelectionPill id={slider} /> : null}
+          <span className="relative">{option.label}</span>
         </button>
       ))}
     </div>
@@ -266,13 +320,13 @@ function Toggle({ label, on, onChange, saving = false }: {
       aria-busy={saving}
       disabled={saving}
       onClick={() => onChange(!on)}
-      className="flex h-[32px] w-[44px] shrink-0 items-center justify-center rounded-full transition hover:bg-surface-2 active:opacity-80 disabled:cursor-wait"
+      className="flex h-9 w-12 shrink-0 items-center justify-center rounded-full hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:opacity-80 disabled:cursor-wait"
     >
-      <span className={cn('relative h-[20px] w-[36px] rounded-full transition-colors', on ? 'bg-primary' : 'bg-line-strong')}>
+      <span className={cn('relative h-6 w-[42px] rounded-full motion-safe:transition-colors', on ? 'bg-primary' : 'bg-line-strong')}>
         <span
           className={cn(
-            'absolute top-[2px] h-4 w-4 rounded-full bg-on-primary transition-all',
-            on ? 'left-[18px]' : 'left-[2px]',
+            'absolute left-[2px] top-[2px] h-5 w-5 rounded-full shadow-card motion-safe:transition-transform',
+            on ? 'translate-x-[18px] bg-on-primary' : 'bg-surface',
           )}
         />
       </span>
@@ -334,11 +388,13 @@ function UrlPreviewSetting({ enabled, onUpdate }: { enabled: boolean; onUpdate: 
  */
 const CUSTOM_INPUT_CLASS =
   'w-full rounded-input border border-line bg-surface px-snug py-[5px] text-[12px] text-ink outline-none placeholder:text-ink-3 focus:border-primary';
-const CUSTOM_GHOST_BUTTON_CLASS =
-  'shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60';
+const ACTION_BUTTON =
+  'inline-flex min-h-8 shrink-0 items-center justify-center gap-micro rounded-button border border-line bg-surface-2 px-snug text-[12px] font-medium text-ink-2 enabled:hover:bg-primary-soft enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-60';
+const REMOVE_BUTTON =
+  'min-h-8 shrink-0 rounded-button px-snug text-[12px] font-medium text-danger hover:bg-accent-soft';
 /* 实心按钮的按压态：hover:opacity-90 之上再压一档（与 AiProviderForm 的主按钮同语言）。 */
 const CUSTOM_PRIMARY_BUTTON_CLASS =
-  'shrink-0 rounded-button bg-primary px-snug py-[4px] text-[11px] text-on-primary hover:opacity-90 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-60';
+  'min-h-8 shrink-0 rounded-button bg-primary px-snug text-[12px] text-on-primary hover:opacity-90 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-60';
 
 function CustomActionForm({
   action,
@@ -396,13 +452,13 @@ function CustomActionForm({
         />
       </label>
 
-      {error !== null ? <p className="text-[11px] leading-[1.6] text-danger">{error}</p> : null}
+      {error !== null ? <p className="text-[12px] leading-[1.6] text-danger">{error}</p> : null}
 
       <div className="flex items-center gap-snug">
         <button type="button" className={CUSTOM_PRIMARY_BUTTON_CLASS} disabled={saving} onClick={() => void submit()}>
           {saving ? '保存中…' : '保存'}
         </button>
-        <button type="button" className={CUSTOM_GHOST_BUTTON_CLASS} onClick={onCancel}>
+        <button type="button" className={cn(ACTION_BUTTON, 'bg-surface')} onClick={onCancel}>
           取消
         </button>
       </div>
@@ -578,7 +634,7 @@ export function SettingsView({
                 : '注册失败'
           }
         >
-          <HotkeyRecorder
+          <SettingsHotkey
             label="唤起面板"
             value={settings.hotkeyActivate}
             defaultValue={DEFAULT_SETTINGS.hotkeyActivate}
@@ -586,7 +642,7 @@ export function SettingsView({
           />
         </Row>
         <Row label="切换小组件" hint={hotkeys.widget ? '已生效' : '注册失败'}>
-          <HotkeyRecorder
+          <SettingsHotkey
             label="切换小组件"
             value={settings.hotkeyWidget}
             defaultValue={DEFAULT_SETTINGS.hotkeyWidget}
@@ -594,7 +650,7 @@ export function SettingsView({
           />
         </Row>
         <Row label="截图标注" hint={hotkeys.capture ? '已生效' : '注册失败'}>
-          <HotkeyRecorder
+          <SettingsHotkey
             label="截图标注"
             value={settings.hotkeyCapture}
             defaultValue={DEFAULT_SETTINGS.hotkeyCapture}
@@ -602,9 +658,8 @@ export function SettingsView({
           />
         </Row>
         <Row label="拼接选中项" hint="按住 Ctrl 或 Shift 多选几条后按下">
-          <kbd className="rounded-input border border-line bg-surface-2 px-snug py-[3px] font-mono text-[11px] text-ink-2">
-            Ctrl+M
-          </kbd>
+          <kbd className={HOTKEY_CAP}>Ctrl+M</kbd>
+          <span aria-hidden className="w-[52px] shrink-0" />
         </Row>
         <Row
           label="Enter 自动粘贴"
@@ -645,7 +700,7 @@ export function SettingsView({
               : 'Win10 的系统模糊会铺满整个矩形、裁不出圆角（四边会发白），因此改为真圆角 + 88% 半透明'
           }
         >
-          <span className={cn('text-[11px]', capabilities.frostedGlass ? 'text-primary' : 'text-ink-3')}>
+          <span className={cn('text-[12px]', capabilities.frostedGlass ? 'text-primary' : 'text-ink-3')}>
             {capabilities.frostedGlass ? '已启用' : '半透明'}
           </span>
         </Row>
@@ -659,15 +714,17 @@ export function SettingsView({
           <div className="flex shrink-0 items-center gap-tight">
             <input
               type="range"
+              aria-label="历史条数上限滑块"
               min={HISTORY_SLIDER_MIN}
               max={HISTORY_SLIDER_MAX}
               step={HISTORY_SLIDER_STEP}
               value={historyValue}
               onChange={(event) => onUpdate({ historyLimit: Number(event.target.value) })}
-              className="w-[150px] accent-primary"
+              className="h-6 w-[150px] min-w-0 max-w-full accent-primary"
             />
             <input
               type="number"
+              aria-label="历史条数上限"
               min={HISTORY_SLIDER_MIN}
               max={HISTORY_INPUT_MAX}
               value={settings.historyLimit}
@@ -676,7 +733,7 @@ export function SettingsView({
                 if (!Number.isFinite(next)) return;
                 onUpdate({ historyLimit: Math.min(HISTORY_INPUT_MAX, Math.max(HISTORY_SLIDER_MIN, Math.round(next))) });
               }}
-              className="w-[70px] rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[12px] text-ink outline-none focus:border-primary"
+              className="min-h-8 w-[76px] rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[12px] text-ink outline-none focus:border-primary"
             />
           </div>
         </Row>
@@ -693,12 +750,13 @@ export function SettingsView({
         <Row label="小组件宽度" hint={settings.widgetSize + ' px（240–400）'}>
           <input
             type="range"
+            aria-label="小组件宽度"
             min={WIDGET_SIZE_MIN}
             max={WIDGET_SIZE_MAX}
             step={1}
             value={settings.widgetSize}
             onChange={(event) => onUpdate({ widgetSize: Number(event.target.value) })}
-            className="w-[150px] accent-primary"
+            className="h-6 w-[150px] min-w-0 max-w-full accent-primary"
           />
         </Row>
         <Row label="出现位置">
@@ -718,7 +776,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={onToggleMode}
-            className="rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+            className={ACTION_BUTTON}
           >
             {mode === 'widget' ? '切回主面板' : '切换到小组件'}
           </button>
@@ -732,6 +790,7 @@ export function SettingsView({
           hint="填 exe 文件名（也可以直接粘完整路径），来自它们的复制不会被记录"
         >
           <input
+            aria-label="不记录这些来源"
             value={excludeDraft}
             onChange={(event) => setExcludeDraft(event.target.value)}
             onKeyDown={(event) => {
@@ -742,13 +801,13 @@ export function SettingsView({
               }
             }}
             placeholder="例如 chrome.exe"
-            className="w-[180px] shrink-0 rounded-input border border-line bg-surface px-tight py-[4px] text-[12px] text-ink outline-none focus:border-primary"
+            className="min-h-8 w-[180px] min-w-0 max-w-full rounded-input border border-line bg-surface px-tight py-[4px] text-[12px] text-ink outline-none focus:border-primary"
           />
           <button
             type="button"
             disabled={excludeDraft.trim() === '' || settings.excludeApps.length >= EXCLUDE_APPS_MAX}
             onClick={addExclude}
-            className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className={ACTION_BUTTON}
           >
             添加
           </button>
@@ -760,13 +819,13 @@ export function SettingsView({
           if (pending.length === 0) return null;
           return (
             <div className="flex flex-wrap items-center gap-[4px]">
-              <span className="text-[11px] text-ink-3">常用：</span>
+              <span className="text-[12px] text-ink-3">常用：</span>
               {pending.map((name) => (
                 <button
                   key={name}
                   type="button"
                   onClick={() => onUpdate({ excludeApps: addExcludeApp(settings.excludeApps, name) })}
-                  className="min-h-[24px] rounded-full border border-line px-snug py-[2px] text-[11px] text-ink-2 hover:bg-surface-2 hover:text-ink"
+                  className="min-h-[24px] rounded-full border border-line px-snug py-[2px] text-[12px] text-ink-2 hover:bg-surface-2 hover:text-ink"
                 >
                   + {name}
                 </button>
@@ -782,7 +841,7 @@ export function SettingsView({
                 key={name}
                 className="flex items-center gap-snug rounded-button bg-surface-2 px-snug py-[3px]"
               >
-                <span className="min-w-0 flex-1 truncate text-[11px] text-ink">{name}</span>
+                <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{name}</span>
                 <button
                   type="button"
                   title={'不再排除 ' + name}
@@ -797,12 +856,12 @@ export function SettingsView({
           </ul>
         ) : null}
 
-        <p className="text-[11px] leading-[1.6] text-ink-3">{excludeAppsHint(settings.excludeApps)}</p>
+        <p className="text-[12px] leading-[1.6] text-ink-3">{excludeAppsHint(settings.excludeApps)}</p>
       </Section>
 
       <Section section={SETTINGS_SECTIONS.models}>
         {aiProviders.length === 0 ? (
-          <p className="text-[11px] leading-[1.6] text-ink-3">
+          <p className="text-[12px] leading-[1.6] text-ink-3">
             还没有配置模型。添加一个之后，就能在优化提示词时用它改写内容。
           </p>
         ) : null}
@@ -810,36 +869,36 @@ export function SettingsView({
         {aiProviders.map((p) => (
           <div
             key={p.id}
-            className="flex items-center gap-snug rounded-card border border-line bg-surface-2 px-snug py-tight"
+            className="flex flex-wrap items-center gap-tight"
           >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12px] text-ink">{p.name}</p>
-              <p className="truncate text-[11px] text-ink-3">
+            <div className="min-w-0 flex-[1_1_130px]">
+              <p className="truncate text-[14px] font-medium text-ink">{p.name}</p>
+              <p className="truncate text-[12px] text-ink-3">
                 {protocolLabel(p.protocol)} · {p.model}
               </p>
               {aiTestText[p.id] ? (
-                <p className="mt-[2px] text-[11px] leading-[1.6] text-ink-3">{aiTestText[p.id]}</p>
+                <p className="mt-[2px] text-[12px] leading-[1.6] text-ink-3">{aiTestText[p.id]}</p>
               ) : null}
             </div>
             <button
               type="button"
               disabled={aiTesting === p.id}
               onClick={() => void testProvider(p.id)}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+              className={ACTION_BUTTON}
             >
               {aiTesting === p.id ? '测试中…' : '测试'}
             </button>
             <button
               type="button"
               onClick={() => setAiEditing(p.id)}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               编辑
             </button>
             <button
               type="button"
               onClick={() => void removeProvider(p.id)}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-danger hover:bg-surface-2"
+              className={REMOVE_BUTTON}
             >
               删除
             </button>
@@ -847,25 +906,27 @@ export function SettingsView({
         ))}
 
         {aiEditing === 'new' || aiEditingProvider ? (
-          <AiProviderForm
-            {...(aiEditingProvider ? { provider: aiEditingProvider } : {})}
-            onSave={async (input) => {
-              await onAiSave(input);
-              setAiEditing(null);
-            }}
-            onRemove={async (id) => {
-              await removeProvider(id);
-            }}
-            onTest={onAiTest}
-            onListModels={onAiListModels}
-            onCancel={() => setAiEditing(null)}
-          />
+          <div className="[&_button]:min-h-6 [&_input]:min-w-0 [&_.flex]:max-w-full [&_.flex.shrink-0]:flex-wrap">
+            <AiProviderForm
+              {...(aiEditingProvider ? { provider: aiEditingProvider } : {})}
+              onSave={async (input) => {
+                await onAiSave(input);
+                setAiEditing(null);
+              }}
+              onRemove={async (id) => {
+                await removeProvider(id);
+              }}
+              onTest={onAiTest}
+              onListModels={onAiListModels}
+              onCancel={() => setAiEditing(null)}
+            />
+          </div>
         ) : (
           <Row label="添加模型" hint="支持 OpenAI 兼容 / Anthropic / Gemini 三种协议">
             <button
               type="button"
               onClick={() => setAiEditing('new')}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               添加模型
             </button>
@@ -875,7 +936,7 @@ export function SettingsView({
 
       <Section section={SETTINGS_SECTIONS.actions}>
         {aiCustomActions.length === 0 ? (
-          <p className="text-[11px] leading-[1.6] text-ink-3">
+          <p className="text-[12px] leading-[1.6] text-ink-3">
             还没有自定义动作。把常用的提示词固化下来，AI 助手面板上就会多一个专属按钮。
           </p>
         ) : null}
@@ -883,23 +944,23 @@ export function SettingsView({
         {aiCustomActions.map((custom) => (
           <div
             key={custom.id}
-            className="flex items-center gap-snug rounded-card border border-line bg-surface-2 px-snug py-tight"
+            className="flex flex-wrap items-center gap-tight"
           >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12px] text-ink">{custom.name}</p>
-              <p className="truncate text-[11px] text-ink-3">{customPromptSummary(custom.prompt)}</p>
+            <div className="min-w-0 flex-[1_1_130px]">
+              <p className="truncate text-[14px] font-medium text-ink">{custom.name}</p>
+              <p className="truncate text-[12px] text-ink-3">{customPromptSummary(custom.prompt)}</p>
             </div>
             <button
               type="button"
               onClick={() => setCustomEditing(custom.id)}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               编辑
             </button>
             <button
               type="button"
               onClick={() => void removeCustomAction(custom.id)}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-danger hover:bg-surface-2"
+              className={REMOVE_BUTTON}
             >
               删除
             </button>
@@ -907,14 +968,16 @@ export function SettingsView({
         ))}
 
         {customEditing === 'new' || customEditingAction ? (
-          <CustomActionForm
-            {...(customEditingAction ? { action: customEditingAction } : {})}
-            onSave={async (input) => {
-              await onCustomActionSave(input);
-              setCustomEditing(null);
-            }}
-            onCancel={() => setCustomEditing(null)}
-          />
+          <div>
+            <CustomActionForm
+              {...(customEditingAction ? { action: customEditingAction } : {})}
+              onSave={async (input) => {
+                await onCustomActionSave(input);
+                setCustomEditing(null);
+              }}
+              onCancel={() => setCustomEditing(null)}
+            />
+          </div>
         ) : (
           <Row
             label="添加自定义动作"
@@ -928,7 +991,7 @@ export function SettingsView({
               type="button"
               disabled={customActionsRemaining(aiCustomActions) === 0}
               onClick={() => setCustomEditing('new')}
-              className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+              className={ACTION_BUTTON}
             >
               添加
             </button>
@@ -947,13 +1010,13 @@ export function SettingsView({
             // 已就绪没什么可下的；正在下载时再点一次只会并发两条下载。
             disabled={ocrStatus === null || ocrStatus.ready || ocrProgress?.phase === 'download'}
             onClick={onOcrDownload}
-            className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className={ACTION_BUTTON}
           >
             {ocrProgress?.phase === 'download' ? '下载中…' : '下载语言包'}
           </button>
         </Row>
         {ocrProgress !== null ? (
-          <p className="text-[11px] leading-[1.6] text-ink-3">{ocrProgressText(ocrProgress)}</p>
+          <p className="text-[12px] leading-[1.6] text-ink-3">{ocrProgressText(ocrProgress)}</p>
         ) : null}
       </Section>
 
@@ -976,9 +1039,10 @@ export function SettingsView({
               type="text"
               maxLength={8}
               value={MERGE_SEPARATOR_PRESETS.includes(settings.mergeSeparator) ? '' : settings.mergeSeparator}
+              aria-label="自定义拼接分隔符"
               placeholder="自定义"
               onChange={(event) => onUpdate({ mergeSeparator: event.target.value.slice(0, 8) })}
-              className="w-[70px] shrink-0 rounded-input border border-line bg-surface px-tight py-[4px] text-[12px] text-ink outline-none focus:border-primary"
+              className="min-h-8 w-[76px] shrink-0 rounded-input border border-line bg-surface px-tight py-[4px] text-[12px] text-ink outline-none focus:border-primary"
             />
           </div>
         </Row>
@@ -1000,10 +1064,10 @@ export function SettingsView({
               }
             }}
             className={cn(
-              'shrink-0 rounded-button border px-snug py-[4px] text-[11px]',
+              'min-h-8 shrink-0 rounded-button border px-snug text-[12px] font-medium',
               pendingClear === 'unpinned'
                 ? 'border-accent bg-accent text-on-accent'
-                : 'border-line text-ink-2 hover:bg-surface-2',
+                : 'border-line text-danger hover:bg-accent-soft',
             )}
           >
             {pendingClear === 'unpinned' ? '再点一次确认' : '清空未收藏'}
@@ -1021,10 +1085,10 @@ export function SettingsView({
               }
             }}
             className={cn(
-              'shrink-0 rounded-button border px-snug py-[4px] text-[11px]',
+              'min-h-8 shrink-0 rounded-button border px-snug text-[12px] font-medium',
               pendingClear === 'all'
                 ? 'border-accent bg-accent text-on-accent'
-                : 'border-line text-ink-2 hover:bg-surface-2',
+                : 'border-line text-danger hover:bg-accent-soft',
             )}
           >
             {pendingClear === 'all' ? '再点一次确认' : '清空全部'}
@@ -1039,26 +1103,14 @@ export function SettingsView({
             ' 条；超出后最旧的回收站记录会被真正删除（含图片文件），不可恢复'
           }
         >
-          <div className="flex shrink-0 items-center gap-[2px] rounded-button border border-line bg-surface-2 p-[2px]">
-            {TRASH_LIMIT_OPTIONS.map((limit) => (
-              <button
-                key={limit}
-                type="button"
-                aria-pressed={settings.trashLimit === limit}
-                onClick={() => onUpdate({ trashLimit: limit })}
-                className={cn(
-                  'min-h-[24px] rounded-[9px] px-snug py-[3px] text-[11px] transition-colors',
-                  settings.trashLimit === limit
-                    ? 'bg-surface text-ink shadow-card'
-                    : 'text-ink-2 hover:text-ink',
-                )}
-              >
-                {limit}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            value={settings.trashLimit}
+            options={TRASH_LIMIT_OPTIONS.map((limit) => ({ value: limit as number, label: String(limit) }))}
+            onChange={(trashLimit) => onUpdate({ trashLimit })}
+          />
           <input
             type="number"
+            aria-label="回收站上限"
             min={TRASH_LIMIT_MIN}
             max={TRASH_LIMIT_MAX}
             value={settings.trashLimit}
@@ -1070,14 +1122,14 @@ export function SettingsView({
                 trashLimit: Math.min(TRASH_LIMIT_MAX, Math.max(TRASH_LIMIT_MIN, Math.round(next))),
               });
             }}
-            className="w-[70px] shrink-0 rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[12px] text-ink outline-none focus:border-primary"
+            className="min-h-8 w-[76px] shrink-0 rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[12px] text-ink outline-none focus:border-primary"
           />
         </Row>
 
-        <div className="rounded-card border border-line bg-surface-2 px-snug py-tight">
-          <div className="flex items-center gap-tight">
+        <div className="tabular-nums">
+          <div className="flex flex-wrap items-center gap-tight">
             <Ghost size={14} className="text-danger" aria-hidden />
-            <span className="text-[12px] text-ink">幽灵模式</span>
+            <span className="text-[14px] font-medium text-ink">幽灵模式</span>
             <div className="flex-1" />
             {ghost.active ? (
               <span className="text-[12px] text-danger">
@@ -1085,16 +1137,13 @@ export function SettingsView({
                 {ghost.until ? '（到 ' + formatClock(ghost.until) + '）' : ''}
               </span>
             ) : (
-              <span className="text-[11px] text-ink-3">未启用</span>
+              <span className="text-[12px] text-ink-3">未启用</span>
             )}
             <button
               type="button"
               onClick={() => onGhost(0)}
               disabled={!ghost.active}
-              // ★ 禁用态收口到全局 disabled: 习惯用法（cursor-not-allowed + opacity-60），
-              //   不再各写一套条件类；悬停底色用 bg-surface——本卡是 bg-surface-2，
-              //   hover:bg-surface-2 会跟卡片底融在一起（等于没有悬停反馈）。
-              className="rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
+              className={ACTION_BUTTON}
             >
               关闭
             </button>
@@ -1105,7 +1154,7 @@ export function SettingsView({
                 key={minutes}
                 type="button"
                 onClick={() => onGhost(minutes)}
-                className="rounded-button border border-line bg-surface px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+                className={ACTION_BUTTON}
               >
                 {minutes} 分钟
               </button>
@@ -1113,18 +1162,17 @@ export function SettingsView({
             <input
               type="number"
               min={1}
+              aria-label="幽灵模式时长（分钟）"
               max={GHOST_MAX_MINUTES}
               value={customMinutes}
               onChange={(event) => setCustomMinutes(event.target.value)}
-              className="w-[64px] rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[11px] text-ink outline-none focus:border-primary"
+              className="w-[64px] rounded-input border border-line bg-surface px-tight py-[4px] text-right text-[12px] text-ink outline-none focus:border-primary"
             />
             <button
               type="button"
               disabled={!customValid}
               onClick={() => onGhost(custom)}
-              // ★ hover:bg-surface-2 在 bg-surface-2 卡上是隐形悬停（底色相同），
-              //   与同卡的「关闭」按钮统一为 hover:bg-surface；禁用态同上收口。
-              className="rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
+              className={ACTION_BUTTON}
             >
               自定义开启
             </button>
@@ -1139,7 +1187,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onExportAll}
-              className="flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               <Download size={12} aria-hidden />
               导出为 zip
@@ -1148,7 +1196,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onImportAll}
-              className="flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               <Upload size={12} aria-hidden />
               导入备份包
@@ -1174,7 +1222,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => onExportText(exportFormat)}
-              className="flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+              className={ACTION_BUTTON}
             >
               <Download size={12} aria-hidden />
               导出为文本
@@ -1186,7 +1234,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={onOpenDataFolder}
-            className="flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+            className={ACTION_BUTTON}
           >
             <FolderOpen size={12} aria-hidden />
             打开文件夹
@@ -1201,22 +1249,22 @@ export function SettingsView({
             onClick={updateStatus?.state === 'downloaded' ? onApplyUpdate : onCheckUpdate}
             disabled={!canClickUpdate(updateStatus)}
             // 禁用态收口到全局 disabled: 习惯用法（与自定义动作「添加」等按钮一致）。
-            className="shrink-0 rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className={ACTION_BUTTON}
           >
             {updateButtonLabel(updateStatus)}
           </button>
         </Row>
-        <p className="text-[11px] leading-[1.6] text-ink-3">
+        <p className="text-[12px] leading-[1.6] text-ink-3">
           更新包从 GitHub Releases 下载，不上传任何本地数据；下载完成后重启应用生效。
         </p>
       </Section>
 
       <Section section={SETTINGS_SECTIONS.about}>
         <Row label="版本">
-          <span className="shrink-0 text-[11px] text-ink-2">剪贴板酱 v{APP_VERSION}</span>
+          <span className="shrink-0 text-[12px] text-ink-2">剪贴板酱 v{APP_VERSION}</span>
         </Row>
         <Row label="开源许可" hint="MIT 许可，全文见仓库根目录 LICENSE">
-          <span className="shrink-0 text-[11px] text-ink-3">MIT</span>
+          <span className="shrink-0 text-[12px] text-ink-3">MIT</span>
         </Row>
         <Row
           label="隐私说明"
@@ -1225,7 +1273,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={onOpenDataFolder}
-            className="flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[4px] text-[11px] text-ink-2 hover:bg-surface-2"
+            className={ACTION_BUTTON}
           >
             <FolderOpen size={12} aria-hidden />
             打开数据目录

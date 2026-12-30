@@ -4,6 +4,7 @@ import type { ClipItemDTO } from '../types';
 import { SearchBar } from './SearchBar';
 import { TypeBadge } from './TypeBadge';
 import { cn, formatTime } from './util';
+import { WIDGET_ROW_HEIGHT } from './widgetFit';
 
 /**
  * 小组件形态（spec §6.4 / §6.6）。
@@ -43,53 +44,53 @@ function WidgetRow({
       onClick={() => onSelect(item.id)}
       onDoubleClick={() => onPaste(item.id)}
       title="单击选中 · 双击粘贴"
+      style={{ height: WIDGET_ROW_HEIGHT }}
       className={cn(
-        'group flex cursor-default items-center gap-[6px] rounded-button border px-[6px] py-[5px]',
+        'group flex min-w-0 cursor-default items-center gap-tight rounded-[10px] border pl-tight pr-micro shadow-card motion-safe:transition-colors',
         selected
-          ? 'border-primary bg-primary-soft'
-          : 'border-transparent bg-surface hover:border-line',
+          ? 'border-primary bg-primary-soft group-focus-visible/list:ring-2 group-focus-visible/list:ring-primary-soft'
+          : 'border-line bg-surface hover:border-line-strong',
       )}
     >
       {item.kind === 'image' ? (
-        <div className="h-7 w-7 shrink-0 overflow-hidden rounded-[6px] bg-surface-2">
+        <div className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-surface-2 text-ink-3">
           {item.thumbUrl ? (
-            <img src={item.thumbUrl} alt="" className="h-7 w-7 object-cover" />
+            <img src={item.thumbUrl} alt="" className="h-full w-full object-cover" />
           ) : (
-            <div className="flex h-7 w-7 items-center justify-center text-ink-3">
-              <ImageIcon size={12} aria-hidden />
-            </div>
+            <ImageIcon size={13} aria-hidden />
           )}
         </div>
       ) : (
         <TypeBadge kind={item.kind} className="shrink-0 scale-90" />
       )}
 
-      <p className="min-w-0 flex-1 truncate text-[11px] leading-[1.5] text-ink">{item.preview}</p>
+      <p className="min-w-0 flex-1 truncate text-[12px] leading-[1.5] text-ink">{item.preview}</p>
 
       <button
         type="button"
         title={item.pinned ? '取消收藏' : '收藏（Ctrl+D）'}
+        aria-label="收藏"
+        aria-pressed={item.pinned}
         onClick={(event) => {
           event.stopPropagation();
           onTogglePin(item.id);
         }}
         onDoubleClick={(event) => event.stopPropagation()}
         className={cn(
-          'shrink-0 rounded-full p-[2px] transition-colors',
+          'flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-primary-soft focus-visible:outline-offset-[-1px] motion-safe:transition-colors',
           item.pinned
-            ? 'text-warm'
-            : 'text-ink-3 opacity-60 transition-colors group-hover:opacity-100',
+            ? 'bg-primary-soft text-primary'
+            : 'text-ink-3 group-hover:text-primary',
         )}
       >
-        <Star size={11} fill={item.pinned ? 'currentColor' : 'none'} aria-hidden />
+        <Star size={13} fill={item.pinned ? 'currentColor' : 'none'} aria-hidden />
       </button>
     </div>
   );
 }
 
 /**
- * 小组件视图（280×420）。
- * 搜索走与主面板同一个 store 的 setQuery（300ms 防抖），所以两边搜索词是同一份。
+ * 高度与 widgetFit.ts 保持一致。搜索走与主面板相同的 setQuery（120ms 防抖）。
  */
 export function WidgetView({
   items,
@@ -113,6 +114,7 @@ export function WidgetView({
   className?: string;
 }) {
   const visible = visibleWidgetItems(items);
+  const hasMore = items.length > visible.length;
   const searchRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -175,7 +177,7 @@ export function WidgetView({
   };
 
   return (
-    <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
+    <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-bg', className)}>
       <div className="shrink-0 px-snug pt-snug">
         <SearchBar
           ref={searchRef}
@@ -195,10 +197,13 @@ export function WidgetView({
         ref={listRef}
         tabIndex={-1}
         onKeyDown={handleListKeyDown}
-        className="cc-scroll min-h-0 overflow-y-auto px-snug py-tight outline-none"
+        className={cn(
+          'cc-scroll group/list min-h-0 scroll-py-tight overflow-y-auto px-snug py-tight outline-none',
+          visible.length === 0 && 'mt-auto',
+        )}
       >
         {visible.length === 0 ? (
-          <p className="px-tight py-base text-center text-[11px] text-ink-3">
+          <p className="rounded-button border border-line bg-surface px-tight py-base text-center text-[12px] text-ink-2 shadow-card">
             {q ? '没有匹配的记录' : '还没有记录'}
           </p>
         ) : (
@@ -219,23 +224,23 @@ export function WidgetView({
             ))}
           </div>
         )}
-        {items.length > visible.length ? (
-          <p className="pt-tight text-center text-[10px] text-ink-3">
-            仅显示最近 {WIDGET_PREVIEW_COUNT} 条
-          </p>
-        ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-tight border-t border-line px-snug py-[5px] text-[10px] text-ink-3">
-        <span>{formatTime(items[0]?.createdAt ?? Date.now())}</span>
-        <div className="flex-1" />
+      {/* 条数提示放在固定状态条中，不额外占用第十行的高度。 */}
+      <div className="mt-auto flex h-[30px] shrink-0 items-center gap-tight border-t border-line bg-surface pl-snug pr-tight text-[11px] text-ink-3">
+        <span className={cn('tabular-nums', hasMore && 'hidden min-[320px]:inline')}>
+          {formatTime(items[0]?.createdAt ?? Date.now())}
+        </span>
+        {hasMore ? (
+          <span>仅显示最近 {WIDGET_PREVIEW_COUNT} 条</span>
+        ) : null}
         <button
           type="button"
           onClick={onShowAll}
-          className="cc-no-drag flex items-center gap-[2px] rounded-button px-[4px] py-[2px] hover:bg-surface-2 hover:text-ink-2"
+          className="cc-no-drag ml-auto flex h-6 shrink-0 items-center gap-[2px] rounded-full px-[6px] font-medium text-primary hover:bg-primary-soft focus-visible:outline-offset-0 motion-safe:transition-colors"
         >
           查看全部记录
-          <ChevronRight size={11} aria-hidden />
+          <ChevronRight size={12} aria-hidden />
         </button>
       </div>
     </div>

@@ -1,33 +1,25 @@
 /**
- * 动效层共享预设（P3 动效层，MOTION 6「更明显」档）。
- *
- * 设计契约（动效铁律，逐条对齐）：
- *  - 每处动效必须**有动机**（反馈 / 状态过渡 / 层级），动机写在各使用点的注释里；
- *  - framer-motion 只动 transform 与 opacity，绝不动画 top/left/width/height；
- *  - 全部动效在 prefers-reduced-motion 下退化为「无动画」（useRespectReducedMotion
- *    分支：initial=false + 空 animate/exit，元素直接落位）；CSS 动画（FLASH）在
- *    tokens.css 里用 @media (prefers-reduced-motion: no-preference) 包住，同一铁律；
- *  - 家族曲线沿用既有 house spring cubic-bezier(0.22,1.2,0.36,1)（Tailwind ease-spring
- *    与 .cc-pop 的同一根曲线），不引入第二套节奏。
- *
- * 纯预设不依赖组件与 store；useRespectReducedMotion 是 framer-motion useReducedMotion
- * 的薄包装（把 null 归一成 false），除此之外全部是可单测的纯函数（见 motion.spec.ts）。
+ * 页面、浮层、底托统一只动画 transform 与 opacity。
+ * 所有进出场函数在用户要求减弱动效时直接落位。单独使用 layoutId 的组件
+ * 也应在该偏好开启时停用布局动画。
  */
 import { useReducedMotion } from 'framer-motion';
 import type { TargetAndTransition, Transition } from 'framer-motion';
 
-/** 家族曲线（= tokens.css .cc-pop / tailwind ease-spring 的同一根三次贝塞尔）。 */
-export const HOUSE_EASE: [number, number, number, number] = [0.22, 1.2, 0.36, 1];
+/** 页面与检查器平滑减速，和 CSS 的 cc-pop / ease-spring 一致。 */
+export const APPLE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+export const PANEL_TRANSITION: Transition = { duration: 0.42, ease: APPLE_EASE };
 
-/**
- * 浮层进出的 spring（house 曲线 200ms）：带轻微过冲，弹出「到位」而不是「漂到位」。
- * POP_IN 与它同参：浮层入场 = scale 0.96→1 + 淡入，用这一条曲线。
- */
+/** 导航和分段底托采用接近临界阻尼的弹簧，连续切换时能平稳跟随。 */
+export const PILL_SPRING: Transition = { type: 'spring', stiffness: 420, damping: 39, mass: 0.9 };
+
+/** 保留已有菜单与弹窗的 200ms 缩放预设及其公开参数。 */
+export const HOUSE_EASE: [number, number, number, number] = [0.22, 1.2, 0.36, 1];
 export const SPRING: Transition = { duration: 0.2, ease: HOUSE_EASE };
 export const POP_IN: Transition = SPRING;
 
 /** 淡入 160ms / 淡出 150ms：遮罩、提示条这类轻量进出（都在 150-200ms 档内）。 */
-export const FADE_IN: Transition = { duration: 0.16, ease: 'easeOut' };
+export const FADE_IN: Transition = { duration: 0.16, ease: APPLE_EASE };
 export const FADE_OUT: Transition = { duration: 0.15, ease: 'easeIn' };
 
 /** toast 滑入（y: 8→0 + 淡入）200ms；滑出复用 FADE_OUT。 */
@@ -50,6 +42,16 @@ export interface PresenceMotion {
 
 /** reduced-motion 下的降级：不设初始偏移（initial=false 直接落位），进出零时长。 */
 const NO_MOTION: PresenceMotion = { initial: false, animate: {}, exit: {} };
+
+/** 视图切换只让新内容上移 6px，旧内容原地淡出，避免两层反向滑动。 */
+export function viewMotion(reduced: boolean): PresenceMotion {
+  if (reduced) return NO_MOTION;
+  return {
+    initial: { opacity: 0, y: 6 },
+    animate: { opacity: 1, y: 0, transition: PANEL_TRANSITION },
+    exit: { opacity: 0, transition: FADE_OUT },
+  };
+}
 
 /**
  * 浮层弹出（TextViewer / OCR / 二维码 / 整理弹窗 / 右键菜单 / AI 助手页）：
@@ -75,13 +77,14 @@ export function fadeMotion(reduced: boolean): PresenceMotion {
   };
 }
 
-/** toast 滑入滑出：y 8→0 + 淡入 200ms；退出反向（同一副面孔进、同一副面孔出）。 */
-export function riseMotion(reduced: boolean): PresenceMotion {
+/** 可为胶囊的位移指定弹簧，透明度仍按原时长淡入、淡出。 */
+export function riseMotion(reduced: boolean, spring?: Transition): PresenceMotion {
   if (reduced) return NO_MOTION;
+  const transition = (fade: Transition) => spring ? { y: spring, opacity: fade } : fade;
   return {
     initial: { opacity: 0, y: 8 },
-    animate: { opacity: 1, y: 0, transition: RISE },
-    exit: { opacity: 0, y: 8, transition: FADE_OUT },
+    animate: { opacity: 1, y: 0, transition: transition(RISE) },
+    exit: { opacity: 0, y: 8, transition: transition(FADE_OUT) },
   };
 }
 

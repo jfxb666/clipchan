@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ClipCard } from './ClipCard';
 import type { ListBodyProps } from './listBody';
 import { columnCountOf, distributeColumns } from './masonry';
@@ -27,7 +27,7 @@ export function MasonryList({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(INITIAL_WIDTH);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element) return;
     // 首帧先同步量一次，避免先按 320 排一版再跳成真实列数。
@@ -41,12 +41,12 @@ export function MasonryList({
   }, []);
 
   const columns = columnCountOf(width);
-  // 列宽 = 总宽减去列间距（gap-tight 8px）后均分；列数为 1 时没有间距。
-  const columnWidth = Math.max(0, (width - (columns - 1) * 8) / columns);
+  // 与下方的 gap-[10px] 对齐，估高按实际列宽计算。
+  const columnWidth = Math.max(0, (width - (columns - 1) * 10) / columns);
   const buckets = distributeColumns(items, columns, columnWidth);
 
   return (
-    <div ref={containerRef} className="flex gap-tight">
+    <div ref={containerRef} className="flex min-w-0 gap-[10px]">
       {/*
         列容器用 index 作 key 是有意的（审计 T-N4 复核结论）：
         列没有内在身份 —— "第 3 列"就是它的身份，distributeColumns 也刻意保持列数稳定
@@ -55,11 +55,12 @@ export function MasonryList({
         契约由 masonry.spec.ts 的「列骨架的稳定性（T-N4 复核）」钉住。
       */}
       {buckets.map((bucket, index) => (
-        <div key={index} className="flex min-w-0 flex-1 flex-col gap-tight">
+        <div key={index} className="flex min-w-0 flex-1 flex-col gap-[10px]">
           {bucket.map((item) => (
             <ClipCard
               key={item.id}
               item={item}
+              masonry
               selected={selectedIds.includes(item.id)}
               term={term}
               onSelect={onSelect}

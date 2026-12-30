@@ -1,36 +1,34 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { Kind, KindFilter } from '../types';
 import { badgeOf, emptyHintOf, filterKindOf } from './badges';
+import { TypeBadge } from './TypeBadge';
 
-/**
- * 徽章与空状态文案的单测（Task 7 硬要求）。
- * 只测纯函数，不渲染组件——仓库里没有 jsdom / testing-library，
- * 组件行为改由 store 单测与人工验收覆盖。
- */
-
-const ALL_KINDS: Kind[] = ['text', 'link', 'code', 'path', 'number', 'image', 'files'];
+const BADGE_CASES = [
+  ['text', '文本', 'type'],
+  ['link', '链接', 'link'],
+  ['code', '代码', 'code'],
+  ['path', '路径', 'folder'],
+  ['number', '数字', 'hash'],
+  ['image', '图片', 'image'],
+  ['files', '文件', 'files'],
+] as const;
+const ALL_KINDS: Kind[] = BADGE_CASES.map(([kind]) => kind);
 const ALL_FILTERS: KindFilter[] = ['all', 'text-group', 'image', 'files', 'link', 'code', 'favorite'];
 
-describe('badgeOf 逐字对齐 spec §6.4', () => {
-  it('七类徽章标明内容类型，文件与路径用不同文字区分', () => {
-    expect(badgeOf('text').label).toBe('T');
-    expect(badgeOf('link').label).toBe('Link');
-    expect(badgeOf('code').label).toBe('</>');
-    expect(badgeOf('path').label).toBe('T');
-    expect(badgeOf('number').label).toBe('T');
-    expect(badgeOf('image').label).toBe('Img');
-    expect(badgeOf('files').label).toBe('File');
-  });
-
-  it('path 和 files 挂文件夹图标、number 挂数字图标，其余不挂图标', () => {
-    expect(badgeOf('path').icon).toBe('folder');
-    expect(badgeOf('files').icon).toBe('folder');
-    expect(badgeOf('number').icon).toBe('hash');
-    expect(badgeOf('text').icon).toBeNull();
-    expect(badgeOf('link').icon).toBeNull();
-    expect(badgeOf('code').icon).toBeNull();
-    expect(badgeOf('image').icon).toBeNull();
+describe('类型徽章', () => {
+  it.each(BADGE_CASES)('%s 固定尺寸，只显示图标，保留中文类别名', (kind, label, icon) => {
+    expect(badgeOf(kind)).toMatchObject({ label, icon });
+    const html = renderToStaticMarkup(<TypeBadge kind={kind} />);
+    const classes = html.match(/class="([^"]+)"/)?.[1]?.split(' ');
+    expect(classes).toEqual(expect.arrayContaining(['h-7', 'w-7', 'shrink-0']));
+    expect(html).toContain('role="img"');
+    expect(html).toContain(`aria-label="${label}"`);
+    expect(html).toContain(`title="${label}"`);
+    expect(html).toMatch(/<svg [^>]*aria-hidden="true"/);
+    expect(html.replace(/<[^>]+>/g, '')).toBe('');
   });
 
   it.each(ALL_KINDS)('%s 保留原徽章底色，文件沿用路径底色', (kind) => {
@@ -93,14 +91,37 @@ function tokensIn(selector: RegExp): Record<string, string> {
   const block = css.match(selector)?.[1];
   if (!block) throw new Error('未找到主题声明 ' + selector);
   return Object.fromEntries(
-    Array.from(block.matchAll(/--cc-([\w-]+)\s*:\s*([^;]+);/g), ([, key, value]) => [key, value!.trim()]),
+    Array.from(block.matchAll(/(?:--cc-)?([\w-]+)\s*:\s*([^;]+);/g), ([, key, value]) => [key, value!.trim()]),
   );
 }
 
 const light = tokensIn(/:root\s*\{([^}]+)\}/);
 const dark = tokensIn(/:root\[data-theme="dark"\]\s*\{([^}]+)\}/);
 const auto = tokensIn(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\[data-theme="auto"\]\s*\{([^}]+)\}/);
-const highlights = Array.from(css.matchAll(/\.cc-hljs[^{]+\{[^}]*?color:\s*var\(--cc-([\w-]+)\)/g));
+
+// 读取桌面端实际使用的工具类映射，避免把 text-ink、pending-soft 等名称手工翻译一遍。
+const { colors, textColor }: Record<'colors' | 'textColor', Record<string, string>> =
+  createRequire(import.meta.url)('../../../desktop/tailwind.config.js').theme.extend;
+
+function tokenName(value: string | undefined): string {
+  const name = value?.trim().match(/^var\(--cc-([\w-]+)\)$/)?.[1];
+  if (!name) throw new Error('缺少主题变量引用 ' + value);
+  return name;
+}
+
+function ink(name: string): string {
+  return tokenName(textColor[name] ?? colors[name]);
+}
+
+// 逐条读取语法高亮，直接写死色值或丢失行号颜色也应报错。
+const highlights = new Set(Array.from(css.matchAll(/\.cc-hljs[^{]*\{([^}]+)\}/g), ([, rule]) =>
+  tokenName(rule?.match(/\bcolor:\s*([^;]+)/)?.[1]),
+));
+const codeBackground = tokenName(css.match(/\.cc-code-frame\s*\{[^}]*background-color:\s*([^;]+)/)?.[1]);
+const lineNumber = tokenName(css.match(/\.cc-code-frame [^{]*\.cc-line-number[^{]*\{[^}]*color:\s*([^;]+)/)?.[1]);
+const keycap = css.match(/\.cc-keycap\s*\{([^}]+)\}/)?.[1];
+const keycapBackground = tokenName(keycap?.match(/background-color:\s*([^;]+)/)?.[1]);
+const keycapInk = tokenName(keycap?.match(/(?:^|;)\s*color:\s*([^;]+)/)?.[1]);
 
 function luminance(hex: string | undefined): number {
   if (!hex || !/^#[\da-f]{6}$/i.test(hex)) throw new Error('缺少实色令牌或色值格式错误 ' + hex);
@@ -111,22 +132,69 @@ function luminance(hex: string | undefined): number {
   return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
 }
 
-it('跟随系统的深色主题与手动深色主题令牌完全一致', () => {
-  expect(auto).toEqual(dark);
+// 取玻璃下方最暗或最亮的像素，覆盖半透明窗口和浮在图片上的提示。
+function glassOver(rgba: string | undefined, backdrop: number): string {
+  const parts = rgba?.match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/);
+  if (!parts) throw new Error('缺少玻璃底色 ' + rgba);
+  const alpha = Number(parts[4]);
+  return '#' + parts.slice(1, 4).map((channel) =>
+    Math.round(Number(channel) * alpha + backdrop * (1 - alpha)).toString(16).padStart(2, '0'),
+  ).join('');
+}
+
+it('浅色与深色覆盖相同的主题项，系统深色与手动深色完全同步', () => {
+  expect(light['color-scheme']).toBe('light');
+  expect(dark['color-scheme']).toBe('dark');
+  const themed = Object.keys(light).filter((key) => !/^(hud-|radius-|font\b)/.test(key));
+  expect(Object.keys(dark).sort()).toEqual(themed.sort());
+  expect(auto).toStrictEqual(dark);
 });
 
-describe.each(Object.entries({ light, dark, auto }))('%s 主题实色对比度', (_, tokens) => {
-  function check(foreground: string, background: string) {
+it('头像在浅色保留原色，深色同步降低亮度和饱和度并切换描边', () => {
+  expect(light['icon-filter']).toBe('none');
+  expect(light['icon-ring']).toBe('rgba(60, 40, 20, 0.10)');
+  expect(dark['icon-filter']).toBe('brightness(0.88) saturate(0.95)');
+  expect(dark['icon-ring']).toBe('rgba(255, 240, 220, 0.12)');
+});
+
+it('侧栏和待确认工具类绑定正确，代码有关键字、函数、字符串和注释墨色', () => {
+  expect(tokenName(colors.rail)).toBe('rail');
+  expect(tokenName(colors['pending-soft'])).toBe('pending-bg');
+  expect(ink('pending')).toBe('pending-fg');
+  expect([...highlights]).toEqual(expect.arrayContaining(['code-keyword', 'code-function', 'code-string', 'text-3']));
+});
+
+describe.each(Object.entries({ light, dark, auto }))('%s 主题对比度', (theme, tokens) => {
+  function check(foreground: string, background: string, color = tokens[background]) {
     const a = luminance(tokens[foreground]);
-    const b = luminance(tokens[background]);
+    const b = luminance(color);
     const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     expect(ratio, foreground + ' / ' + background).toBeGreaterThanOrEqual(4.5);
   }
 
-  it.each(['surface', 'surface-2', 'primary-soft', 'accent-soft'])('%s 上正文、辅助信息、警示与代码均达标', (bg) => {
-    for (const fg of ['text', 'text-2', 'text-3', 'primary', 'danger']) check(fg, bg);
-    expect(highlights.length).toBeGreaterThan(0);
-    for (const match of highlights) check(match[1]!, bg);
+  const backgrounds = ['rail', 'bg', 'surface', 'surface-2', 'primary-soft', 'accent-soft'];
+  const inks = ['ink', 'ink-2', 'ink-3', 'primary', 'danger', 'accent', 'pending'].map(ink);
+  it.each([...backgrounds.map((bg) => tokenName(colors[bg])), codeBackground])('%s 上各级文字、代码与行号均达标', (bg) => {
+    for (const fg of new Set([...inks, ...highlights, lineNumber])) check(fg, bg);
+  });
+
+  it('待确认标签与提示文字达标', () => {
+    for (const fg of ['pending', 'ink', 'ink-2', 'ink-3']) check(ink(fg), tokenName(colors['pending-soft']));
+  });
+
+  it('快捷键的实际键帽字色与底色达标', () => {
+    check(keycapInk, keycapBackground);
+  });
+
+  it('半透明窗口在最不利的桌面底色上仍能读清正文、操作和警示', () => {
+    const background = glassOver(tokens['glass-fallback'], theme === 'light' ? 0 : 255);
+    for (const fg of inks) check(fg, 'glass-fallback', background);
+  });
+
+  it('玻璃提示压在最不利的背景上时，普通与警示文案均达标', () => {
+    const glass = tokenName(colors.glass);
+    const background = glassOver(tokens[glass], theme === 'light' ? 0 : 255);
+    for (const fg of ['ink', 'danger']) check(ink(fg), glass, background);
   });
 
   it('旧警示框在 accent-soft 上使用可读的前景色', () => {
@@ -135,8 +203,8 @@ describe.each(Object.entries({ light, dark, auto }))('%s 主题实色对比度',
   });
 
   it('主按钮及危险实底上的文字均达标', () => {
-    check('on-primary', 'primary');
-    check('on-accent', 'accent');
+    check(ink('on-primary'), tokenName(colors.primary));
+    check(ink('on-accent'), tokenName(colors.accent));
   });
 
   it.each(ALL_KINDS)('%s 徽章实际使用的前景与底色达标', (kind) => {
@@ -145,6 +213,6 @@ describe.each(Object.entries({ light, dark, auto }))('%s 主题实色对比度',
     const bg = className.match(/\bbg-(badge-[\w-]+)/)?.[1];
     expect(fg).toBeDefined();
     expect(bg).toBeDefined();
-    check(fg!.replace(/^ink/, 'text'), bg + '-bg');
+    check(ink(fg!), tokenName(colors[bg!]));
   });
 });

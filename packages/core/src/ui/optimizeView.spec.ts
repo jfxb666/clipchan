@@ -10,6 +10,7 @@ import {
   clearDraft,
   copyFailedToast,
   copiedToast,
+  countPendingTokens,
   degradedHint,
   endStream,
   isValidRequestId,
@@ -19,12 +20,65 @@ import {
   providerRecipient,
   saveDraft,
   shouldSubmitOptimizeHotkey,
+  splitPendingTokens,
   stoppedToast,
   takeDraft,
   takeDraftForSource,
   tryBeginOptimize,
 } from './optimizeView';
 import type { OptimizeDraft, OptimizeRunContext } from './optimizeView';
+
+describe('splitPendingTokens / countPendingTokens', () => {
+  it('空结果与普通文本不产生占位符', () => {
+    expect(splitPendingTokens('')).toEqual([]);
+    expect(countPendingTokens('')).toBe(0);
+    const text = '待确认的项目\n[其他标记]  ';
+    expect(splitPendingTokens(text)).toEqual([{ text, pending: false }]);
+    expect(countPendingTokens(text)).toBe(0);
+  });
+
+  it('相邻及重复出现的 [待确认] 分别计数，不插入空段', () => {
+    const text = '[待确认][待确认]，再核对[待确认]';
+    expect(splitPendingTokens(text)).toEqual([
+      { text: '[待确认]', pending: true },
+      { text: '[待确认]', pending: true },
+      { text: '，再核对', pending: false },
+      { text: '[待确认]', pending: true },
+    ]);
+    expect(countPendingTokens(text)).toBe(3);
+  });
+
+  it('识别中英文冒号，正文、标签与换行均可原样拼回', () => {
+    const text = '  <角色>\r\n[待确认：基线耗时] / [待确认: P95]\t';
+    const parts = splitPendingTokens(text);
+    expect(parts).toEqual([
+      { text: '  <角色>\r\n', pending: false },
+      { text: '[待确认：基线耗时]', pending: true },
+      { text: ' / ', pending: false },
+      { text: '[待确认: P95]', pending: true },
+      { text: '\t', pending: false },
+    ]);
+    expect(parts.map((part) => part.text).join('')).toBe(text);
+    expect(countPendingTokens(text)).toBe(2);
+  });
+
+  it.each(['[待确', '数据[待确认', '[待确认：基线耗时', '[待确认：跨\n行]', '[待确认事项]'])(
+    '未完整输出或普通方括号不误标 %s',
+    (text) => {
+      expect(splitPendingTokens(text)).toEqual([{ text, pending: false }]);
+      expect(countPendingTokens(text)).toBe(0);
+    },
+  );
+
+  it('未闭合的占位不吞掉后续完整占位', () => {
+    const text = '[待确认：缺少右括号[待确认]';
+    expect(splitPendingTokens(text)).toEqual([
+      { text: '[待确认：缺少右括号', pending: false },
+      { text: '[待确认]', pending: true },
+    ]);
+    expect(countPendingTokens(text)).toBe(1);
+  });
+});
 
 describe('优化快捷键与执行条件', () => {
   const ready: OptimizeRunContext = {

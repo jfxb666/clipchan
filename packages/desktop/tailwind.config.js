@@ -11,9 +11,11 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        rail: 'var(--cc-rail)',
         bg: 'var(--cc-bg)',
         surface: 'var(--cc-surface)',
         'surface-2': 'var(--cc-surface-2)',
+        glass: 'var(--cc-glass)',
         ink: 'var(--cc-text)',
         'ink-2': 'var(--cc-text-2)',
         'ink-3': 'var(--cc-text-3)',
@@ -25,19 +27,28 @@ module.exports = {
         'on-primary': 'var(--cc-on-primary)',
         'on-accent': 'var(--cc-on-accent)',
         danger: 'var(--cc-danger)',
+        pending: 'var(--cc-pending-fg)',
+        'pending-soft': 'var(--cc-pending-bg)',
         warm: 'var(--cc-warm)',
         pink: 'var(--cc-pink)',
         line: 'var(--cc-border)',
         'line-strong': 'var(--cc-border-strong)',
         /* 模态浮层的压暗层。 */
         scrim: 'var(--cc-scrim)',
-        /* 六类类型徽章底色（badge fg 走 warm/pink/primary/accent）。 */
+        /* 七类内容共用六种徽章底色，文件与路径共用 path。 */
         'badge-text': 'var(--cc-badge-text-bg)',
         'badge-link': 'var(--cc-badge-link-bg)',
         'badge-code': 'var(--cc-badge-code-bg)',
         'badge-image': 'var(--cc-badge-image-bg)',
         'badge-path': 'var(--cc-badge-path-bg)',
         'badge-number': 'var(--cc-badge-number-bg)',
+      },
+      backgroundColor: {
+        rail: 'color-mix(in srgb, var(--cc-rail) 96%, transparent)',
+      },
+      /* 深色下实底 accent 对纸面反差不足，文字和图标统一用 danger。 */
+      textColor: {
+        accent: 'var(--cc-danger)',
       },
       borderRadius: {
         card: 'var(--cc-radius-card)',
@@ -60,9 +71,11 @@ module.exports = {
       boxShadow: {
         card: 'var(--cc-shadow-sm)',
         panel: 'var(--cc-shadow)',
+        edge: 'var(--cc-edge)',
+        float: 'var(--cc-edge), var(--cc-shadow)',
       },
       transitionTimingFunction: {
-        spring: 'cubic-bezier(0.22, 1.2, 0.36, 1)',
+        spring: 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
     },
   },

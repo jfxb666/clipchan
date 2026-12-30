@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { ClipItemDTO, FolderDTO, TagCountDTO } from '../types';
 import {
   QUICK_FILTER_KINDS,
+  activeCompactKind,
   canClearFilters,
   countLabel,
   filterBarState,
@@ -269,6 +270,13 @@ describe('主列表筛选', () => {
   it.each(QUICK_FILTER_KINDS)('选中 $label 时只有对应按钮激活', ({ key }) => {
     const active = quickFilterOptions(key).filter((option) => option.active);
     expect(active.map((option) => option.key)).toEqual([key]);
+  });
+
+  it('只有收藏切换侧栏入口，其余类型及文本子类都留在全部历史', () => {
+    expect(activeCompactKind('favorite')).toBe('favorite');
+    for (const kind of ['all', 'text-group', 'text', 'path', 'number', 'link', 'code', 'image', 'files'] as const) {
+      expect(activeCompactKind(kind)).toBe('all');
+    }
   });
 
   it.each(['text', 'path', 'number'] as const)('%s 归入文本按钮', (kind) => {

@@ -34,6 +34,26 @@ export const OPTIMIZE_THINKINGS: OptimizeThinkingOption[] = [
 
 export const DEFAULT_THINKING: OptimizeThinking = 'poteto';
 
+// 仅匹配闭合、单行的占位符。流式文本中未闭合的左括号不能吞掉下一处标记。
+const PENDING_TOKEN = /\[待确认(?:[：:][^[\]\r\n]+)?\]/g;
+
+/** 只拆分预览，保留原始括号、换行与空白。拼回各段即为复制和贴回的正文。 */
+export function splitPendingTokens(text: string): { text: string; pending: boolean }[] {
+  const parts: { text: string; pending: boolean }[] = [];
+  let start = 0;
+  for (const match of text.matchAll(PENDING_TOKEN)) {
+    if (start < match.index) parts.push({ text: text.slice(start, match.index), pending: false });
+    parts.push({ text: match[0], pending: true });
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) parts.push({ text: text.slice(start), pending: false });
+  return parts;
+}
+
+export function countPendingTokens(text: string): number {
+  return text.match(PENDING_TOKEN)?.length ?? 0;
+}
+
 /** 只展示实际主机名，地址中的用户信息、端口、路径、参数和片段都不进界面。 */
 export function providerEndpointHost(baseUrl: string | null | undefined): string {
   const invalid = '服务地址无效，请检查配置';

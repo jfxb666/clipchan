@@ -1,12 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AppWindow,
   CalendarClock,
+  Cloud,
   Columns2,
   FolderTree,
   LayoutGrid,
   List,
+  PanelRight,
   Settings2,
   Sparkles,
   Tags,
@@ -31,7 +33,9 @@ import type {
 } from '../types';
 import { getPlatform } from '../platform/adapter';
 import { bindClipStore, useClipStore, type AppMode, type View } from '../state/store';
+import { InspectorPane, type InspectorPaneProps } from './InspectorPane';
 import { ListPanel } from './ListPanel';
+import { useRespectReducedMotion, viewMotion } from './motion';
 import { ResizeHandles } from './ResizeHandles';
 import { SearchBar } from './SearchBar';
 import { QuickFilterBar, Sidebar } from './Sidebar';
@@ -87,6 +91,8 @@ const MERGE_HINT_TTL_MS = 5000;
 /** 关闭时恢复完整侧栏、独立条件条和原底栏。 */
 const COMPACT_MAIN_NAV = true;
 
+const NARROW_WINDOW = '(width < 820px)';
+
 /** 右键菜单的落点（屏幕坐标，由 ClipCard 的 clientX/clientY 带出）。 */
 interface MenuAnchor {
   id: string;
@@ -115,6 +121,7 @@ const LAYOUT_BUTTONS = [
 ] as const;
 
 export function App() {
+  const reduced = useRespectReducedMotion();
   const view = useClipStore((s) => s.view);
   const mode = useClipStore((s) => s.mode);
   const kind = useClipStore((s) => s.kind);
@@ -183,6 +190,24 @@ export function App() {
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const viewerSeqRef = useRef(0);
 
+  // 只在跨入窄窗时自动收起。窄窗内手动打开的抽屉不随每次缩放消失。
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 860,
+  );
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(NARROW_WINDOW).matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_WINDOW);
+    const sync = () => {
+      setIsNarrow(query.matches);
+      if (query.matches) setInspectorOpen(false);
+    };
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
+
   /**
    * OCR 结果浮层：itemId 非空即打开。
    * 状态、进度、结果、错误分开存 —— 它们由四条不同的路径更新（打开 / 订阅 / 识别 / 下载），
@@ -205,6 +230,14 @@ export function App() {
   const [qrError, setQrError] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
 
+  /** 小组件形态下收起侧栏，把宽度让给内容（spec §6.6 切形态改布局）。 */
+  const widgetCompact = mode === 'widget';
+  const showMainList = view === 'list' && !widgetCompact;
+  const compactMainList = COMPACT_MAIN_NAV && showMainList;
+  const inspectorVisible = inspectorOpen && showMainList;
+  const drawerOpen = inspectorVisible && isNarrow;
+  const toolbarLabelClass = isNarrow ? 'sr-only' : undefined;
+
   /**
    * ★ Esc 的所有权快照（BL-1）：这几个浮层 / 接管 Esc 的视图开着时，全局键盘表必须让路，
    *   否则一次按键会既关浮层又关面板。全局 keydown 那个 effect 依赖是 []，直接读 state
@@ -218,15 +251,10 @@ export function App() {
     qr !== null ||
     view === 'assist';
   const organizeOpen = view === 'organize';
-  const escapeCtx = useRef({ overlayOpen, organizeOpen });
+  const escapeCtx = useRef({ overlayOpen, organizeOpen, drawerOpen });
   useEffect(() => {
-    escapeCtx.current = { overlayOpen, organizeOpen };
-  }, [overlayOpen, organizeOpen]);
-
-  /** 小组件形态下收起侧栏，把宽度让给内容（spec §6.6 切形态改布局）。 */
-  const widgetCompact = mode === 'widget';
-  const showMainList = view === 'list' && !widgetCompact;
-  const compactMainList = COMPACT_MAIN_NAV && showMainList;
+    escapeCtx.current = { overlayOpen, organizeOpen, drawerOpen };
+  }, [overlayOpen, organizeOpen, drawerOpen]);
 
   // ★ 小组件按内容自适应高度（用户反馈「小组件有一大部分是空白」）：
   //   窗口高度跟着可见条数走，条数少就变矮，不再用固定 420 把列表撑出留白。
@@ -420,6 +448,12 @@ export function App() {
 
       switch (action.type) {
         case 'hide':
+          // 全文浮层优先。常驻预览不占用列表的 Esc，抽屉或预览内焦点才先回到列表。
+          if (escapeCtx.current.drawerOpen || target?.closest?.('aside[aria-label="记录预览"]')) {
+            setInspectorOpen(false);
+            listRef.current?.focus({ preventScroll: true });
+            return;
+          }
           void hidePanel();
           return;
         case 'close-organize':
@@ -992,8 +1026,10 @@ export function App() {
   const createSnippet = useCallback(async (input: SnippetInput) => {
     try {
       setSnippets(await getPlatform().snippets.save(input));
+      return true;
     } catch (err) {
       useClipStore.getState().toast(err instanceof Error ? err.message : String(err), 'error');
+      return false;
     }
   }, []);
 
@@ -1126,6 +1162,10 @@ export function App() {
    *   一个会对空集合执行的「取消收藏」。
    */
   const selectedItems = items.filter((it) => selectedIds.includes(it.id));
+  const inspectorItem = inspectorVisible && selectedIds.length === 1 && !searchPending && searchError === null
+    ? selectedItems[0] ?? null
+    : null;
+  const inspectorShowingSingle = inspectorItem !== null && !drawerOpen;
   const batchAllPinned = selectedItems.length > 0 && selectedItems.every((it) => it.pinned);
   const visibleBatchActions = batchActions(selectedIds.length, batchAllPinned);
 
@@ -1133,6 +1173,13 @@ export function App() {
   const searchReady = !searchPending && searchError === null && !loading;
   const singleId = compactMainList && searchReady && selectedIds.length === 1 ? selectedItems[0]?.id : undefined;
   const showPreviewHint = singleId !== undefined && previewTargetId(items, selectedIds) === singleId;
+  const footerHint = compactMainList && searchPending ? (
+    '正在搜索…'
+  ) : compactMainList && searchError !== null ? (
+    <span className="text-danger">刷新失败</span>
+  ) : showPreviewHint ? (
+    <span className="text-primary">Space 放大</span>
+  ) : null;
   const { chips, canClear, filterKey, hasOrgFilter } = filterBarState({ kind, q, tagFilter, folderFilter }, folders);
   const removeFilterChip = (chip: FilterChip) => {
     const s = useClipStore.getState();
@@ -1144,7 +1191,7 @@ export function App() {
   const glassClass = capabilities.frostedGlass ? 'cc-shell--glass' : 'cc-shell--glass-fallback';
 
   return (
-    <div className={cn('cc-shell relative rounded-card', glassClass)}>
+    <div className={cn('cc-shell relative rounded-card bg-bg', glassClass)}>
       <TitleBar
         view={view}
         mode={mode}
@@ -1183,6 +1230,8 @@ export function App() {
             kind={kind}
             view={view}
             compactNav={COMPACT_MAIN_NAV}
+            themeMode={settings.theme}
+            onThemeChange={(mode) => void useClipStore.getState().updateSettings({ theme: mode })}
             onSelectKind={(next) => {
               useClipStore.getState().setView('list');
               useClipStore.getState().setKind(next);
@@ -1195,21 +1244,20 @@ export function App() {
           />
         ) : null}
 
-        <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', widgetCompact && 'hidden')}>
-          {/*
-            ★ 一个 Suspense 包住全部视图分支（Task 12）：懒加载视图等 chunk 下载期间落到
-              ViewSkeleton。列表页全是静态组件、永远不会 suspend，包进来不改变它的渲染；
-              Esc/键盘判定在组件树外（escapeCtx + 全局 keydown），不受影响。ErrorBoundary
-              仍在外层（main.tsx 包住 App），chunk 加载失败照常上抛，不被 Suspense 吞掉。
-              （分支体保持原缩进不动，减小 diff。）
-          */}
-          <Suspense fallback={<ViewSkeleton />}>
+        {/* 懒加载期间只显示骨架。切页仅让新视图入场，旧视图的控件和键盘监听立即卸载。 */}
+        <Suspense fallback={widgetCompact ? null : <ViewSkeleton />}>
+          <motion.div
+            key={view}
+            className={cn('flex min-h-0 min-w-0 flex-1 flex-col', widgetCompact && 'hidden')}
+            {...viewMotion(reduced)}
+          >
           {view === 'list' ? (
             <>
               <div className={cn('flex shrink-0 items-center gap-tight px-base', compactMainList ? 'py-tight' : 'py-snug')}>
                 <SearchBar
                   ref={searchRef}
                   value={q}
+                  showShortcutHint={true}
                   onChange={(next) => useClipStore.getState().setQuery(next)}
                   onArrowDown={() => {
                     const s = useClipStore.getState();
@@ -1227,32 +1275,47 @@ export function App() {
                     title={'布局：' + label}
                     onClick={() => void useClipStore.getState().updateSettings({ listLayout: key })}
                     className={cn(
-                      'cc-no-drag flex shrink-0 items-center rounded-button border px-[6px] py-[7px] transition-colors',
+                      'cc-no-drag flex h-8 w-8 shrink-0 items-center justify-center rounded-button border motion-safe:transition-colors',
                       settings.listLayout === key
                         ? 'border-primary bg-primary-soft text-primary'
                         : 'border-line text-ink-2 hover:bg-surface-2',
                     )}
                   >
-                    <Icon size={12} aria-hidden />
+                    <Icon size={14} aria-hidden />
                   </button>
                 ))}
                 <button
                   type="button"
+                  title={inspectorOpen ? '收起预览' : '展开预览'}
+                  aria-pressed={inspectorOpen}
+                  onClick={() => setInspectorOpen((open) => !open)}
+                  className={cn(
+                    'cc-no-drag flex h-8 shrink-0 items-center gap-micro rounded-button border px-tight text-[12px] motion-safe:transition-colors',
+                    inspectorOpen
+                      ? 'border-primary bg-primary-soft text-primary'
+                      : 'border-line text-ink-2 hover:bg-surface-2',
+                  )}
+                >
+                  <PanelRight size={14} aria-hidden />
+                  <span className={toolbarLabelClass}>预览</span>
+                </button>
+                <button
+                  type="button"
                   title="今日词云"
                   onClick={openWordCloud}
-                  className="cc-no-drag flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[7px] text-[11px] text-ink-2 hover:bg-surface-2"
+                  className="cc-no-drag flex h-8 shrink-0 items-center gap-micro rounded-button border border-line px-tight text-[12px] text-ink-2 hover:bg-surface-2"
                 >
-                  <Sparkles size={12} aria-hidden />
-                  词云
+                  <Cloud size={14} aria-hidden />
+                  <span className={toolbarLabelClass}>词云</span>
                 </button>
                 <button
                   type="button"
                   title="切换小组件形态"
                   onClick={toggleMode}
-                  className="cc-no-drag flex shrink-0 items-center gap-[4px] rounded-button border border-line px-snug py-[7px] text-[11px] text-ink-2 hover:bg-surface-2"
+                  className="cc-no-drag flex h-8 shrink-0 items-center gap-micro rounded-button border border-line px-tight text-[12px] text-ink-2 hover:bg-surface-2"
                 >
-                  {mode === 'widget' ? <List size={12} aria-hidden /> : <LayoutGrid size={12} aria-hidden />}
-                  小组件
+                  {mode === 'widget' ? <List size={14} aria-hidden /> : <LayoutGrid size={14} aria-hidden />}
+                  <span className={toolbarLabelClass}>小组件</span>
                 </button>
               </div>
 
@@ -1345,29 +1408,53 @@ export function App() {
                 </div>
               ) : null}
 
-              <ListPanel
-                listRef={listRef}
-                filterKey={filterKey}
-                hasOrgFilter={hasOrgFilter}
-                onClearFilters={clearFilters}
-                items={items}
-                kind={kind}
-                q={q}
-                selectedIds={selectedIds}
-                loading={loading}
-                searchPending={searchPending}
-                searchError={searchError}
-                onRetrySearch={() => void useClipStore.getState().load()}
-                onSelect={(id, opts) => useClipStore.getState().select(id, opts)}
-                onPaste={(id) => void paste(id)}
-                onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
-                onOptimize={(id) => void openOptimize(id)}
-                onLoadMore={() => void useClipStore.getState().loadMore()}
-                onContextMenu={(id, x, y) => setMenu({ id, x, y })}
-                onDragStart={(id) => void startDrag(id)}
-                hasAnyItems={total > 0}
-                layout={settings.listLayout}
-              />
+              <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
+                <ListPanel
+                  listRef={listRef}
+                  filterKey={filterKey}
+                  hasOrgFilter={hasOrgFilter}
+                  onClearFilters={clearFilters}
+                  items={items}
+                  kind={kind}
+                  q={q}
+                  selectedIds={selectedIds}
+                  loading={loading}
+                  searchPending={searchPending}
+                  searchError={searchError}
+                  onRetrySearch={() => void useClipStore.getState().load()}
+                  onSelect={(id, opts) => useClipStore.getState().select(id, opts)}
+                  onPaste={(id) => void paste(id)}
+                  onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
+                  onOptimize={(id) => void openOptimize(id)}
+                  onLoadMore={() => void useClipStore.getState().loadMore()}
+                  onContextMenu={(id, x, y) => setMenu({ id, x, y })}
+                  onDragStart={(id) => void startDrag(id)}
+                  hasAnyItems={total > 0}
+                  layout={settings.listLayout}
+                />
+                {inspectorVisible ? (
+                  <LiveInspector
+                    item={inspectorItem}
+                    term={q}
+                    showPaste={settings.autoPaste}
+                    className={cn(
+                      'w-[296px] shrink-0 lg:w-[320px]',
+                      isNarrow && 'absolute inset-y-0 right-0 z-20 max-w-full shadow-panel',
+                    )}
+                    onClose={() => setInspectorOpen(false)}
+                    onPaste={(id) => void paste(id)}
+                    onCopy={(id) => void copyItem(id)}
+                    onTogglePin={(id) => void useClipStore.getState().togglePin(id)}
+                    onOpenViewer={(id) => void openViewer(id)}
+                    onOptimize={(id) => void openOptimize(id)}
+                    onSaveAsSnippet={async (text) => {
+                      if (await createSnippet({ title: '', content: text })) toast('已存为片段', 'ok');
+                    }}
+                    onOcr={(id) => void openOcr(id)}
+                    onQr={(id) => void openQr(id)}
+                  />
+                ) : null}
+              </div>
 
               {showMainList ? (
                 <footer
@@ -1377,19 +1464,15 @@ export function App() {
                   )}
                 >
                   {/* total 是筛选后的总数，含尚未加载的分页。 */}
-                  <span className="shrink-0 tabular-nums">共 {total} 条</span>
-                  {compactMainList && searchPending ? (
-                    <span className="shrink-0">正在搜索…</span>
-                  ) : compactMainList && searchError !== null ? (
-                    <span className="shrink-0 text-danger">刷新失败</span>
-                  ) : showPreviewHint ? (
-                    <span className="shrink-0 text-primary">Space 预览</span>
-                  ) : null}
-                  <span className="hidden min-w-0 truncate md:block">
-                    单击选中 · 双击{settings.autoPaste ? '粘贴' : '复制'} · 右键更多
+                  <span className="min-w-0 truncate">
+                    <span className="tabular-nums">共 {total} 条</span>
+                    {footerHint && <> · {footerHint}</>}
+                    <span className="hidden md:inline"> · 单击选中 · 双击{settings.autoPaste ? '粘贴' : '复制'} · 右键更多</span>
                   </span>
                   <div className="ml-auto flex shrink-0 items-center gap-tight">
-                    {compactMainList ? (
+                    {inspectorShowingSingle ? (
+                      <span className="text-ink-2">预览已打开</span>
+                    ) : compactMainList ? (
                       <button
                         type="button"
                         disabled={!singleId}
@@ -1399,7 +1482,7 @@ export function App() {
                         复制
                       </button>
                     ) : null}
-                    {compactMainList && settings.autoPaste ? (
+                    {compactMainList && !inspectorShowingSingle && settings.autoPaste ? (
                       <button
                         type="button"
                         disabled={!singleId}
@@ -1409,18 +1492,17 @@ export function App() {
                         贴回
                       </button>
                     ) : null}
-                    <button
-                      type="button"
-                      title="设置"
-                      onClick={() => useClipStore.getState().setView('settings')}
-                      className={cn(
-                        'flex items-center gap-micro rounded-button px-tight hover:bg-surface-2 hover:text-ink-2',
-                        compactMainList ? 'h-8' : 'py-[2px]',
-                      )}
-                    >
-                      <Settings2 size={12} aria-hidden />
-                      设置
-                    </button>
+                    {!compactMainList ? (
+                      <button
+                        type="button"
+                        title="设置"
+                        onClick={() => useClipStore.getState().setView('settings')}
+                        className="flex items-center gap-micro rounded-button px-tight py-[2px] hover:bg-surface-2 hover:text-ink-2"
+                      >
+                        <Settings2 size={12} aria-hidden />
+                        设置
+                      </button>
+                    ) : null}
                   </div>
                 </footer>
               ) : null}
@@ -1528,8 +1610,8 @@ export function App() {
           {view === 'organize' ? (
             <OrganizeView onClose={() => useClipStore.getState().closeOrganize()} />
           ) : null}
-          </Suspense>
-        </div>
+          </motion.div>
+        </Suspense>
       </div>
 
       <ResizeHandles
@@ -1616,6 +1698,46 @@ export function App() {
         className={showMainList ? 'bottom-[56px]' : undefined}
       />
     </div>
+  );
+}
+
+/** 异步结果只重绘检查器。切换目标的首帧也按 id 隔离，避免旧内容或操作短暂串到新行。 */
+function LiveInspector(props: InspectorPaneProps) {
+  const { item } = props;
+  const id = item?.id;
+  const kind = item?.kind;
+  const inspectorSeqRef = useRef(0);
+  const [result, setResult] = useState<{ id: string; content: string } | null>(null);
+
+  useEffect(() => {
+    const seq = ++inspectorSeqRef.current;
+    setResult(null);
+    if (!id || kind === 'files') return;
+    void (async () => {
+      let content = '';
+      try {
+        const api = getPlatform().items;
+        content = kind === 'image' ? await api.getFullImage(id) : await api.getText(id);
+      } catch {
+        // 本地读取失败等同空结果。图片显示不可用，文字只读摘要。
+      }
+      const selected = useClipStore.getState().selectedIds;
+      if (seq !== inspectorSeqRef.current || selected.length !== 1 || selected[0] !== id) return;
+      setResult({ id, content });
+    })();
+    return () => { inspectorSeqRef.current++; };
+  }, [id, kind]);
+
+  const content = result?.id === id ? result?.content : undefined;
+  const isText = item && kind !== 'files' && kind !== 'image';
+  return (
+    <InspectorPane
+      {...props}
+      loading={!!item && kind !== 'files' && content === undefined}
+      text={isText ? content || item.preview : undefined}
+      partial={!!isText && !content}
+      imageUrl={kind === 'image' ? content : undefined}
+    />
   );
 }
 
