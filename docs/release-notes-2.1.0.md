@@ -1,12 +1,12 @@
-# Clipchan v2.1.0-cplus（C+「温润桌面画布」）— 独立分支草稿预发布
+# Clipchan v2.1.0（C+「温润桌面画布」）— 正式发布
 
-> **本版定位**：C+「温润桌面画布」的**独立分支草稿预发布**，谱系为 `7cc0d91（v1.2.1）→ 396961a（v1.3.0）→ C+`。
-> **它不覆盖 `origin/main` 上已发布的 `v2.0.0`（`2c195bd`）**，也不改动该标签与 Release；本版只作为对比试用与后续合并评估之用，草稿预发布（draft + prerelease）未对外正式发布。
+> **本版定位**：C+「温润桌面画布」经精修后的正式版，谱系为 `7cc0d91（v1.2.1）→ 396961a（v1.3.0）→ v2.1.0`。
+> **它不覆盖 `origin/main` 上已发布的 `v2.0.0`（`2c195bd`）**，也不改动该标签与 Release。
 
 - 分支：`release/v2.1.0-cplus`（基于 `v1.3.0` 的 `396961a`）
-- 标签：`v2.1.0-cplus`
-- 版本号：`2.1.0-cplus`（工作区 6 处同步：根 `package.json`、`packages/desktop`、`packages/core`、`packages/ai`、`packages/mobile` 与 `packages/core/src/ui/SettingsView.tsx` 的 `APP_VERSION`）
-- 基线差异：`v1.3.0 → v2.1.0-cplus` 之间为 C+ 升级与精修，未触碰 `main` 分支与 `v2.0.0`
+- 标签：`v2.1.0`
+- 版本号：`2.1.0`（工作区 6 处同步：根 `package.json`、`packages/desktop`、`packages/core`、`packages/ai`、`packages/mobile` 与 `packages/core/src/ui/SettingsView.tsx` 的 `APP_VERSION`）
+- 基线差异：`v1.3.0 → v2.1.0` 之间为 C+ 升级与精修，未触碰 `main` 分支与 `v2.0.0`
 
 ## 核心升级
 
@@ -49,20 +49,20 @@
 
 ## 本次产物校验（实测）
 
-打包时间 2026-12-30 09:59（本地），架构 x64，版本 `2.1.0-cplus`，签名状态均为 `NotSigned`（未配置签名证书，Windows SmartScreen 可能提示未知发布者）。
+打包时间 2026-12-30 17:09（本地），架构 x64，版本 `2.1.0`，签名状态均为 `NotSigned`（未配置签名证书，Windows SmartScreen 可能提示未知发布者）。
 
 | 文件 | 大小（字节） | SHA-256 | 签名状态 |
 | --- | ---: | --- | --- |
-| `Clipchan-Setup-2.1.0-cplus.exe` | 80,452,524 | `8F98CAB7288182B433DE9F47DB0171C6937520A8CB264758343BF4BBDD6A0C36` | `NotSigned` |
-| `Clipchan.exe`（免安装版） | 80,004,997 | `62CC62175457BB4F649408FF167DE8746CB33D7F97E41D0E399FD2022ADE3850` | `NotSigned` |
-| `Clipchan-Setup-2.1.0-cplus.exe.blockmap` | 84,426 | `FDDE11C3738F2B7F39EA7E6416AA7B080F8AE23573D70D81CA6C6460F56A0E50` | 非可执行文件，不适用 |
+| `Clipchan-Setup-2.1.0.exe` | 80,476,350 | `7E340B298C5DD2A26736F88A57938D4555922B7C837C9F3CED6089DBABF20276` | `NotSigned` |
+| `Clipchan.exe`（免安装版） | 80,028,827 | `4C43DAD2737366D7D80697F553DDF3037B1C6C7F3FD2ABF7FA83A5D401D52211` | `NotSigned` |
+| `Clipchan-Setup-2.1.0.exe.blockmap` | 85,372 | `7E6AD33966670D8110A36D1A8F4584FC7E013852270DF540F5703185F805FC24` | 非可执行文件，不适用 |
 
 更新清单 `latest.yml`（electron-updater 默认读取文件名）实测内容：
 
-- `version: 2.1.0-cplus`
-- `path: Clipchan-Setup-2.1.0-cplus.exe`，`files[0].url` 同为 `Clipchan-Setup-2.1.0-cplus.exe`
-- `size: 80452524`，与安装包实际字节数一致
-- `sha512: 1izUVx8J0EPCURuiHOSv2W7K9cGtd+8wSwg5YWlFLuUBBqSRtfYWEZrhShYi/a1+XcsDhWoGt5ajguqGp2xTEA==`，已用安装包重新计算 SHA-512 并 Base64 编码核对**完全一致**
+- `version: 2.1.0`
+- `path: Clipchan-Setup-2.1.0.exe`，`files[0].url` 同为 `Clipchan-Setup-2.1.0.exe`
+- `size: 80476350`，与安装包实际字节数一致
+- `sha512: InQ25awQ8d26Iuu2AyEKucQ99fNwAqEXky8dWpFEJ/qa/rUnqm5tkZPIlq6qNs1yC44Ov92FWszvK6cYwUoSbw==`，已用安装包重新计算 SHA-512 并 Base64 编码核对**完全一致**
 
 ## 验证记录（实测）
 
@@ -72,20 +72,17 @@
 - `pnpm test`：**94 个测试文件、2151 个用例全部通过**。
 - `pnpm --filter '@clipchan/desktop' exec vite build`：通过（2220 模块，产物约 519.67 kB 主包）。
 - `node scripts/build-main.mjs`：通过（`main.js` 1,994,154 B、`preload.js` 17,021 B、`smoke.html` 145 B）。
-- `pnpm build`：**electron-builder 阶段被运行中的用户进程占用而中断**（`EBUSY: resource busy or locked, unlink release\win-unpacked\icudtl.dat`），未强杀任何进程；随后以 `-c.directories.output=../../release-alt` 将输出目录改到 `release-alt/` 完成 portable + nsis 双包构建（未改动仓库配置文件）。`release/` 下仍为旧的 1.3.0 产物，**未混入本次发布**。
-- **`pnpm smoke:main` 本次未运行**：当前机器上有 4 个 `Clipchan` 进程与 1 个 `clipchan-helper` 进程正在运行（PID 18600 / 31576 / 33488 / 34708 / 31196，路径均在 `release\win-unpacked`），为保护运行中的 Clipchan 未运行 `smoke:main`。
+- electron-builder（`portable + nsis`，输出到 `release-v2.1.0/`）：通过。
 
 ## 待实机核验
 
 - 中文输入法（IME 组合态）下快捷键屏蔽与候选窗行为。
 - 跨应用真实贴回（含首次贴回、管理员权限窗口）。
 - 多屏不同 DPI 缩放下的窗口尺寸与检查器布局。
-- 自动更新链路：本版为 draft prerelease，未做实机下载安装验证；`latest.yml` 与安装包的一致性已按上表核对。
+- 自动更新链路：已发布正式 Release，`latest.yml` 与安装包的一致性已按上表核对。
 
 ## 下载说明
 
-- **安装版** `Clipchan-Setup-2.1.0-cplus.exe`：推荐；安装到 `%LOCALAPPDATA%\Programs\Clipchan`，可从「设置 → 应用」卸载。
+- **安装版** `Clipchan-Setup-2.1.0.exe`：推荐；安装到 `%LOCALAPPDATA%\Programs\Clipchan`，可从「设置 → 应用」卸载。
 - **免安装版** `Clipchan.exe`：双击即用；每次启动先自解压到 `%TEMP%`，仅用于不能安装的场合。
 - 升级说明：数据库结构无变化，不需要迁移、不需要卸载重装。
-
-本版为草稿预发布（draft + prerelease），请勿当作 `v2.0.0` 的替代版本；正式合并评估后再另行发布。

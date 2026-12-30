@@ -1,6 +1,6 @@
 {
   "name": "@clipchan/ai",
-  "version": "2.1.0-cplus",
+  "version": "2.1.0",
   "license": "MIT",
   "private": true,
   "type": "module",
